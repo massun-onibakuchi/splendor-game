@@ -1,5 +1,7 @@
 #include "splendor/turn.hpp"
 
+#include "deck_support.hpp"
+#include "purchase_set.hpp"
 #include "take_set.hpp"
 
 #include "splendor/detail/payment.hpp"
@@ -72,6 +74,8 @@ struct EligibleNobles {
     std::array<SlotMask, kGemColorCount> unlocked{};
 
     EligibleNobles(const State& state, const Catalog& catalog, const detail::PaymentBudget& budget) {
+        // A primary adds at most one bonus; often no noble in the catalog is in reach yet.
+        if (state.players[state.current_player].purchased_cards + 1U < catalog.minimum_noble_bonuses()) return;
         for (std::size_t slot = 0; slot < state.noble_ids.size(); ++slot) {
             if (!state.noble_ids[slot]) continue;
             const auto missing = budget.missing_bonuses(catalog.noble(*state.noble_ids[slot]));
@@ -84,72 +88,19 @@ struct EligibleNobles {
     }
 };
 
-// Only purchases interleave on payment across different cards. Sort one word per
-// purchase: family | six payment bytes | tier/slot. A position identifies one
-// card, so its bonus and ID can ride in the spare low bits without changing order.
-constexpr std::uint64_t kVisibleBuy = std::uint64_t{1} << 63;
-static_assert(kMarketSlotsPerTier == 4 && kTierCount * kMarketSlotsPerTier <= 16);
-static_assert(kReserveSlotsPerPlayer <= kMarketSlotsPerTier);
-static_assert(kCardCount <= 128 && kGemColorCount <= 8 && gem_supply(kMaxPlayers) < 128);
-
 void main_choices(const State& state, const Catalog& catalog, std::vector<TurnChoice>& choices) {
     const PlayerState& player = state.players[state.current_player];
     const detail::PaymentBudget budget(player);
-    // Each target contributes at most one minimum-gold payment. Compact these
-    // onto the stack; only a hand offering voluntary gold needs a spill buffer.
-    std::array<std::uint64_t, kMarketSlotCount + kReserveSlotsPerPlayer> minimum_keys;
-    std::size_t affordable = 0;
-    const auto collect = [&](std::uint16_t id, std::size_t pos, std::uint64_t family) {
-        const Card& card = catalog.card(id);
-        const auto source = family | (pos << 10) | (static_cast<unsigned>(card.bonus) << 7) | id;
-        const auto minimum = budget.minimum(card);
-        minimum_keys[affordable] = __builtin_bswap64(minimum) | source;
-        affordable += budget.affordable(minimum);
-    };
-    std::size_t reserved = 0;
-    for (std::size_t slot = 0; slot < player.reserves.size(); ++slot) {
-        const auto& reserve = player.reserves[slot];
-        if (!reserve) continue;
-        ++reserved;
-        if (!reserve->card_id) throw std::logic_error("the actor's reserve carries no identity");
-        collect(*reserve->card_id, detail::market_index(reserve->tier, slot), 0);
-    }
-    unsigned market = 0;
-    for (std::size_t index = 0; index < state.market_card_ids.size(); ++index) {
-        if (!state.market_card_ids[index]) continue;
-        collect(*state.market_card_ids[index], index, kVisibleBuy);
-        market |= 1U << index;
-    }
-    std::span<std::uint64_t> buys(minimum_keys.data(), affordable);
-    if (player.tokens[kGoldIndex] != 0 && !buys.empty()) {
-        thread_local std::vector<std::uint64_t> additional_buffer;
-        auto& additional = additional_buffer;
-        additional.clear();
-        for (auto key : buys) {
-            const auto minimum = __builtin_bswap64(key & ~(kVisibleBuy | 0xffffU));
-            const auto source = key & (kVisibleBuy | 0xffffU);
-            budget.alternatives(minimum, [&](std::uint64_t payment) {
-                additional.push_back(__builtin_bswap64(payment) | source);
-            });
-        }
-        if (!additional.empty()) {
-            additional.insert(additional.end(), buys.begin(), buys.end());
-            buys = additional;
-        }
-    }
-    std::sort(buys.begin(), buys.end());
-
+    const detail::PurchaseSet purchases(state, catalog, budget);
+    const auto buys = purchases.keys();
     unsigned decks = 0;
-    if (reserved < kReserveSlotsPerPlayer) {
-        const TierCounts counts = tier_counts(state, catalog);
-        for (std::size_t t = 0; t < kTierCount; ++t) {
-            if (counts.deck[t] != 0) decks |= 1U << t;
-        }
-    } else {
-        market = 0;
+    unsigned market = 0;
+    if (purchases.can_reserve()) {
+        decks = detail::nonempty_decks(state, catalog);
+        market = purchases.market_mask();
     }
     const detail::TakeSet takes(state);
-    const std::size_t prefix = buys.size() + std::popcount(decks) + std::popcount(market);
+    const std::size_t prefix = buys.size() + std::popcount((market << kTierCount) | decks);
     const std::size_t count = prefix + takes.size();
     // Fresh MAIN/Take defaults for the entire list. Only family-specific fields
     // need writing below, including when this buffer previously held CLEANUP.
@@ -168,7 +119,7 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         const auto pos = (key >> 10) & 15U;
         const auto slot = static_cast<std::uint8_t>(pos % kMarketSlotsPerTier);
         primary.source_tier = static_cast<std::uint8_t>(pos / kMarketSlotsPerTier + 1);
-        if (key & kVisibleBuy) {
+        if (key & detail::PurchaseSet::kVisibleBuy) {
             primary.family = PrimaryFamily::BuyVisible;
             primary.source_slot = slot;
         } else {
@@ -177,7 +128,7 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
             primary.reserve_owner = state.current_player;
         }
         primary.target_card_id = static_cast<std::uint16_t>(key & 127U);
-        primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~kVisibleBuy));
+        primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
         choice.eligible_nobles = eligible.current | eligible.unlocked[(key >> 7) & 7U];
     }
     const auto reservation = [&]() -> Primary& {

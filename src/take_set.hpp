@@ -30,6 +30,59 @@ inline constexpr int kNoReturnHeld = kHoldLimit - 3;
 // The largest return: three tokens, from a hand of ten taking three.
 inline constexpr std::size_t kMostReturned = kHoldLimit - kNoReturnHeld;
 
+// A colour count array read as one word, colour `c` in byte lane `c`. Every lane test below
+// is exact for any byte value and never carries into another lane.
+inline constexpr std::uint64_t kLaneOnes = 0x0101010101010101ULL;
+inline constexpr std::uint64_t kLaneHighs = 0x80 * kLaneOnes;
+inline constexpr std::uint64_t kLaneLows = 0x7f * kLaneOnes;
+inline constexpr std::uint64_t kGemLanes = (std::uint64_t{1} << (8 * kGemColorCount)) - 1;
+static_assert(kTokenColorCount <= 8);
+
+// Compilers combine the byte loads into word loads.
+inline std::uint64_t color_lanes(const std::array<std::uint8_t, kTokenColorCount>& counts) noexcept {
+    std::uint64_t lanes = 0;
+    for (std::size_t color = 0; color < kTokenColorCount; ++color) {
+        lanes |= std::uint64_t{counts[color]} << (8 * color);
+    }
+    return lanes;
+}
+
+// The lanes holding at least `least` (1-127), as their high bits.
+constexpr std::uint64_t lanes_at_least(const std::uint64_t lanes, const std::uint64_t least) noexcept {
+    return (((lanes & kLaneLows) + (0x80 - least) * kLaneOnes) | lanes) & kLaneHighs;
+}
+
+// Lane `c`'s high bit as bit `c`: one multiply moves each lane's bit to its own top-byte
+// position, and no two partial products meet.
+constexpr unsigned lane_mask(const std::uint64_t highs) noexcept {
+    return static_cast<unsigned>(((highs >> 7) * 0x0102040810204080ULL) >> 56);
+}
+
+// The set bits of the first `Words` words. Baseline x86 has no population-count
+// instruction, and GCC calls libgcc once per `std::popcount`; there the words' byte-lane
+// counts are summed first and folded once. Every other target counts each word directly.
+template <std::size_t Words, std::size_t Size>
+constexpr std::size_t count_bits(const std::array<std::uint64_t, Size>& bits) noexcept {
+    static_assert(Words <= Size && Words * 8 <= 0xff);
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(__POPCNT__)
+    // At most eight per byte lane per word, so the sum of `Words` words fits each lane.
+    std::uint64_t lanes = 0;
+    for (std::size_t word = 0; word < Words; ++word) {
+        std::uint64_t x = bits[word];
+        x -= (x >> 1) & 0x5555555555555555ULL;
+        x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+        lanes += (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+    }
+    // Pairs of byte lanes into 16-bit lanes, whose total fits the top one.
+    const std::uint64_t pairs = (lanes & 0x00ff00ff00ff00ffULL) + ((lanes >> 8) & 0x00ff00ff00ff00ffULL);
+    return static_cast<std::size_t>((pairs * 0x0001000100010001ULL) >> 48);
+#else
+    std::size_t count = 0;
+    for (std::size_t word = 0; word < Words; ++word) count += static_cast<std::size_t>(std::popcount(bits[word]));
+    return count;
+#endif
+}
+
 // Visits, in ascending choice-key order, every net delta a hand of `held` (7-10) tokens
 // could take: each colour's digit runs `-1 < -2 < -3 < 0 < 1 < 2`, the byte order of its
 // key field, colour by colour as the key spells them. A branch never returns more than
@@ -102,15 +155,25 @@ struct Universe {
         return states;
     }();
 
-    // The clamped held counts of a group's colours, its first colour the lowest digit.
-    static constexpr std::size_t group_state(
-        const std::array<std::uint8_t, kTokenColorCount>& tokens,
-        const std::size_t group) {
-        std::size_t state = 0;
-        for (std::size_t color = kGroupColors * (group + 1); color-- > kGroupColors * group;) {
-            state = state * kRadix + std::min<std::size_t>(tokens[color], kClamp);
+    // Every group's state from the hand's colour lanes: clamp each lane, then one multiply
+    // by the digit weights `kRadix^2, kRadix, 1` leaves a group's radix-`kRadix` number,
+    // its first colour the lowest digit, in its last colour's lane. No product lane exceeds
+    // `kRadix^3 - 1`, so none carries into the next.
+    static constexpr std::array<std::size_t, kGroups> group_states(const std::uint64_t tokens) noexcept {
+        static_assert(kClamp != 0 && kGroupStates <= 0x100);
+        constexpr std::uint64_t weights = [] {
+            std::uint64_t sum = 0;
+            std::uint64_t weight = 1;
+            for (std::size_t lane = kGroupColors; lane-- > 0; weight *= kRadix) sum |= weight << (8 * lane);
+            return sum;
+        }();
+        const std::uint64_t over = (lanes_at_least(tokens, kClamp) >> 7) * 0xff;
+        const std::uint64_t digits = ((tokens & ~over) | (kClamp * kLaneOnes & over)) * weights;
+        std::array<std::size_t, kGroups> states{};
+        for (std::size_t group = 0; group < kGroups; ++group) {
+            states[group] = (digits >> (8 * (kGroupColors * group + kGroupColors - 1))) & 0xff;
         }
-        return state;
+        return states;
     }
 
     std::array<TokenDelta, kSize> deltas{};
@@ -235,23 +298,22 @@ inline constexpr std::size_t kMostWords = Universe<kHoldLimit>::kWords;
 class TakeSet {
 public:
     explicit TakeSet(const State& state) {
-        unsigned available = 0;
-        unsigned plenty = 0;
-        for (std::size_t color = 0; color < kGemColorCount; ++color) {
-            available |= static_cast<unsigned>(state.bank_tokens[color] != 0) << color;
-            plenty |= static_cast<unsigned>(state.bank_tokens[color] >= 4) << color;
+        using namespace take_set;
+        const std::uint64_t bank = color_lanes(state.bank_tokens) & kGemLanes;
+        const unsigned available = lane_mask(lanes_at_least(bank, 1));
+        const unsigned plenty = lane_mask(lanes_at_least(bank, 4));
+        const std::uint64_t tokens = color_lanes(state.players[state.current_player].tokens);
+        // With no colour above the limit, the lane sum fits the top lane.
+        const auto held = static_cast<int>((tokens * kLaneOnes) >> 56);
+        if (lanes_at_least(tokens, kHoldLimit + 1) != 0 || held > kHoldLimit) {
+            throw std::logic_error("a MAIN actor holds more than ten tokens");
         }
-        const PlayerState& player = state.players[state.current_player];
-        int held = 0;
-        for (const std::uint8_t count : player.tokens) held += count;
         switch (held) {
-            case take_set::kHoldLimit: select<take_set::kHoldLimit>(player.tokens, available, plenty); return;
-            case take_set::kHoldLimit - 1: select<take_set::kHoldLimit - 1>(player.tokens, available, plenty); return;
-            case take_set::kHoldLimit - 2: select<take_set::kHoldLimit - 2>(player.tokens, available, plenty); return;
-            default: break;
+            case kHoldLimit: select<kHoldLimit>(tokens, available, plenty); return;
+            case kHoldLimit - 1: select<kHoldLimit - 1>(tokens, available, plenty); return;
+            case kHoldLimit - 2: select<kHoldLimit - 2>(tokens, available, plenty); return;
+            default: select<kNoReturnHeld>(tokens, available, plenty); return;
         }
-        if (held > take_set::kHoldLimit) throw std::logic_error("a MAIN actor holds more than ten tokens");
-        select<take_set::kNoReturnHeld>(player.tokens, available, plenty);
     }
 
     std::size_t size() const noexcept { return size_; }
@@ -273,10 +335,7 @@ public:
 
 private:
     template <int Held>
-    void select(
-        const std::array<std::uint8_t, kTokenColorCount>& tokens,
-        const unsigned available,
-        const unsigned plenty) {
+    void select(const std::uint64_t tokens, const unsigned available, const unsigned plenty) {
         using Table = take_set::Universe<Held>;
         const Table& table = take_set::kUniverse<Held>;
         const typename Table::Bits& gains = table.by_available[available];
@@ -286,16 +345,14 @@ private:
         if constexpr (Table::kGroupStates == 0) {
             for (std::size_t word = 0; word < Table::kWords; ++word) bits_[word] = gains[word] & doubles[word];
         } else {
-            const typename Table::Bits& kept_low = table.by_kept[0][Table::group_state(tokens, 0)];
-            const typename Table::Bits& kept_high = table.by_kept[1][Table::group_state(tokens, 1)];
+            const auto states = Table::group_states(tokens);
+            const typename Table::Bits& kept_low = table.by_kept[0][states[0]];
+            const typename Table::Bits& kept_high = table.by_kept[1][states[1]];
             for (std::size_t word = 0; word < Table::kWords; ++word) {
                 bits_[word] = gains[word] & doubles[word] & kept_low[word] & kept_high[word];
             }
         }
-        size_ = 0;
-        for (std::size_t word = 0; word < Table::kWords; ++word) {
-            size_ += static_cast<std::size_t>(std::popcount(bits_[word]));
-        }
+        size_ = take_set::count_bits<Table::kWords>(bits_);
     }
 
     const TokenDelta* deltas_ = nullptr;

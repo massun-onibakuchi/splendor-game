@@ -73,6 +73,11 @@ public:
         return gem_lanes::bytes(gem_lanes::shortfall(gem_lanes::load(noble.requirements.data()), bonuses_));
     }
 
+    // The bonuses and the bonuses plus tokens, one byte per colour, white lowest.
+    std::uint64_t bonus_bytes() const { return gem_lanes::bytes(bonuses_); }
+    std::uint64_t available_bytes() const { return gem_lanes::bytes(available_); }
+    unsigned gold() const { return gold_; }
+
 private:
     gem_lanes::Counts bonuses_, available_;
     unsigned gold_;

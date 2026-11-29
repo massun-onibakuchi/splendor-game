@@ -118,16 +118,16 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         Primary& primary = choice.primary;
         const auto pos = (key >> 10) & 15U;
         const auto slot = static_cast<std::uint8_t>(pos % kMarketSlotsPerTier);
-        primary.source_tier = static_cast<std::uint8_t>(pos / kMarketSlotsPerTier + 1);
+        primary.source_tier.emplace(pos / kMarketSlotsPerTier + 1);
         if (key & detail::PurchaseSet::kVisibleBuy) {
             primary.family = PrimaryFamily::BuyVisible;
-            primary.source_slot = slot;
+            primary.source_slot.emplace(slot);
         } else {
             primary.family = PrimaryFamily::BuyReserved;
-            primary.reserve_slot = slot;
-            primary.reserve_owner = state.current_player;
+            primary.reserve_slot.emplace(slot);
+            primary.reserve_owner.emplace(state.current_player);
         }
-        primary.target_card_id = static_cast<std::uint16_t>(key & 127U);
+        primary.target_card_id.emplace(key & 127U);
         primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
         choice.eligible_nobles = eligible.current | eligible.unlocked[(key >> 7) & 7U];
     }
@@ -140,15 +140,19 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     for (; decks != 0; decks &= decks - 1) {
         Primary& primary = reservation();
         primary.family = PrimaryFamily::ReserveBlind;
-        primary.source_tier = static_cast<std::uint8_t>(std::countr_zero(decks) + 1);
+        primary.source_tier.emplace(std::countr_zero(decks) + 1);
     }
-    for (; market != 0; market &= market - 1) {
-        const auto index = std::countr_zero(market);
+    const auto visible = [&](unsigned index) {
         Primary& primary = reservation();
         primary.family = PrimaryFamily::ReserveVisible;
-        primary.source_tier = static_cast<std::uint8_t>(index / kMarketSlotsPerTier + 1);
-        primary.source_slot = static_cast<std::uint8_t>(index % kMarketSlotsPerTier);
+        primary.source_tier.emplace(index / kMarketSlotsPerTier + 1);
+        primary.source_slot.emplace(index % kMarketSlotsPerTier);
         primary.target_card_id = state.market_card_ids[index];
+    };
+    if (market == (1U << kMarketSlotCount) - 1) {
+        for (unsigned i = 0; i < kMarketSlotCount; ++i) visible(i);
+    } else {
+        for (; market; market &= market - 1) visible(std::countr_zero(market));
     }
     takes.write_choices(row, eligible.current);
 }

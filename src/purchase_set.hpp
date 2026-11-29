@@ -14,7 +14,7 @@
 #include <vector>
 
 #if defined(__x86_64__) && defined(__SSE2__)
-#include <emmintrin.h>
+#include <immintrin.h>
 #elif defined(__AARCH64EL__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -54,18 +54,30 @@ public:
     PurchaseSet(const State& state, const Catalog& catalog, const PaymentBudget& budget) {
         const PlayerState& player = state.players[state.current_player];
         const Quoter quoter(budget);
-        unsigned live = 0, unaffordable = 0;
-        for (std::size_t index = 0; index < kMarketSlotCount; index += 2) {
-            const auto& first = state.market_card_ids[index];
-            const auto& second = state.market_card_ids[index + 1];
-            live |= (static_cast<unsigned>(first.has_value()) | static_cast<unsigned>(second.has_value()) << 1)
-                << index;
-            unaffordable |= quoter.pair(
-                word(catalog, first.value_or(0)) | (index << 10),
-                word(catalog, second.value_or(0)) | ((index + 1) << 10),
-                kVisibleBuy,
-                &minimum_[index]) << index;
+        unsigned live = 0;
+        for (std::size_t i = 0; i < kMarketSlotCount; ++i) {
+            live |= static_cast<unsigned>(state.market_card_ids[i].has_value()) << i;
         }
+        const auto quote_visible = [&] {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+            if (__builtin_cpu_supports("avx2")) {
+                return live == (1U << kMarketSlotCount) - 1
+                    ? quote_market<true>(state, catalog, budget, minimum_.data())
+                    : quote_market<false>(state, catalog, budget, minimum_.data());
+            }
+#endif
+            unsigned over = 0;
+            for (std::size_t index = 0; index < kMarketSlotCount; index += 2) {
+                const auto& first = state.market_card_ids[index];
+                const auto& second = state.market_card_ids[index + 1];
+                over |= quoter.pair(
+                    word(catalog, first.value_or(0)) | (index << 10),
+                    word(catalog, second.value_or(0)) | ((index + 1) << 10),
+                    kVisibleBuy, &minimum_[index]) << index;
+            }
+            return over;
+        };
+        unsigned unaffordable = quote_visible();
         market_ = live;
         std::array<std::uint64_t, kLanes - kMarketSlotCount> reserve_words{};
         std::size_t reserved = 0;
@@ -136,6 +148,38 @@ private:
         if (id >= kCardCount) [[unlikely]] Catalog::throw_unknown_card();
         return catalog.purchase_words_[id];
     }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    // Four target prices and their minimum payments in independent 64-bit lanes.
+    // Dispatch once per board; do not require AVX2 in the installed library.
+    template <bool Full>
+    __attribute__((target("avx2"))) static unsigned quote_market(
+        const State& state, const Catalog& catalog, const PaymentBudget& budget, std::uint64_t* keys) {
+        static_assert(kMarketSlotCount % 4 == 0);
+        const auto bonuses = _mm256_set1_epi64x(__builtin_bswap64(budget.bonus_bytes()) | kBelowColors);
+        const auto held = _mm256_set1_epi64x(__builtin_bswap64(budget.available_bytes()) | kBelowColors);
+        const auto gold = _mm256_set1_epi64x(budget.gold());
+        const auto visible = _mm256_set1_epi64x(kVisibleBuy);
+        const auto identity = _mm256_set1_epi64x(kIdentity);
+        unsigned over = 0;
+        for (unsigned i = 0; i < kMarketSlotCount; i += 4) {
+            const auto price = [&](unsigned lane) {
+                const auto& card = state.market_card_ids[lane];
+                return word(catalog, Full ? *card : card.value_or(0)) | (lane << 10);
+            };
+            const auto cost = _mm256_set_epi64x(price(i + 3), price(i + 2), price(i + 1), price(i));
+            const auto deficit = _mm256_subs_epu8(cost, held);
+            const auto colored = _mm256_subs_epu8(_mm256_subs_epu8(cost, bonuses), deficit);
+            const auto paid = _mm256_sad_epu8(deficit, _mm256_setzero_si256());
+            const auto key = _mm256_or_si256(_mm256_or_si256(colored, _mm256_slli_epi64(paid, 16)),
+                                             _mm256_or_si256(_mm256_and_si256(cost, identity), visible));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(keys + i), key);
+            over |= static_cast<unsigned>(_mm256_movemask_pd(
+                _mm256_castsi256_pd(_mm256_cmpgt_epi64(paid, gold)))) << i;
+        }
+        return over;
+    }
+#endif
 
     // Two cards' minimum-gold payments against one hand. Per card: the deficits, cost
     // beyond bonuses and tokens, are paid in gold; the coloured payment is the cost beyond
@@ -225,26 +269,31 @@ private:
 #endif
     };
 
-    // Every payment spending voluntary gold: each card's substitutions of its minimum,
-    // then the minima. A set that still fits the stack buffer moves back into it.
+    // Keep short gold lists beside their minima; spill only on the first key
+    // that actually outgrows the per-call buffer.
     void add_alternatives(const PaymentBudget& budget) {
-        thread_local std::vector<std::uint64_t> spill;
-        spill.clear();
-        for (const std::uint64_t key : keys_) {
+        const auto minima = keys_.size();
+        std::size_t used = minima;
+        std::vector<std::uint64_t>* extra = nullptr;
+        for (std::size_t i = 0; i < minima; ++i) {
+            const auto key = minimum_[i];
             const auto minimum = __builtin_bswap64(key & ~(kVisibleBuy | kIdentity));
             const auto source = key & (kVisibleBuy | kIdentity);
             budget.alternatives(minimum, [&](const std::uint64_t payment) {
-                spill.push_back(__builtin_bswap64(payment) | source);
+                const auto alternative = __builtin_bswap64(payment) | source;
+                if (used < kLanes) {
+                    minimum_[used++] = alternative;
+                    return;
+                }
+                if (!extra) {
+                    thread_local std::vector<std::uint64_t> spill;
+                    spill.assign(minimum_.begin(), minimum_.end());
+                    extra = &spill;
+                }
+                extra->push_back(alternative);
             });
         }
-        if (spill.empty()) return;
-        spill.insert(spill.end(), keys_.begin(), keys_.end());
-        if (spill.size() <= kLanes) {
-            std::copy(spill.begin(), spill.end(), minimum_.begin());
-            keys_ = std::span<std::uint64_t>(minimum_.data(), spill.size());
-        } else {
-            keys_ = spill;
-        }
+        keys_ = extra ? std::span<std::uint64_t>(*extra) : std::span<std::uint64_t>(minimum_.data(), used);
     }
 
     // Batcher's odd-even merge sort of `n` (a power of two) keys as compare-exchange pairs.

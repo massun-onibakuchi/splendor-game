@@ -3,6 +3,8 @@
 #include "splendor/detail/gem_lanes.hpp"
 #include "splendor/state.hpp"
 
+#include <bit>
+#include <cstring>
 #include <array>
 #include <vector>
 
@@ -18,8 +20,10 @@ constexpr std::uint64_t kGoldUnit = std::uint64_t{1} << 40;
 
 inline Payment unpack_payment(const std::uint64_t bytes) {
     Payment payment;
-    for (std::size_t i = 0; i < payment.size(); ++i) {
-        payment[i] = static_cast<std::uint8_t>(bytes >> (8 * i));
+    if constexpr (std::endian::native == std::endian::little) {
+        std::memcpy(payment.data(), &bytes, payment.size());
+    } else {
+        for (std::size_t i = 0; i < payment.size(); ++i) payment[i] = static_cast<std::uint8_t>(bytes >> (8 * i));
     }
     return payment;
 }

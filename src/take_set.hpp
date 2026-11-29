@@ -291,6 +291,47 @@ static_assert(Universe<9>::kSize == 130);
 static_assert(Universe<10>::kSize == 301);
 inline constexpr std::size_t kMostWords = Universe<kHoldLimit>::kWords;
 
+// With no returns, the entire ordered suffix is fixed by the bank alone.
+// Store only the rows of realizable (plenty ⊆ available) pairs, shared by all
+// games and seats. A contiguous copy constructs those output rows exactly once.
+struct BankSlice {
+    std::uint16_t first{};
+    std::uint8_t count{};
+};
+inline constexpr unsigned kBankMasks = 1U << kGemColorCount;
+constexpr std::uint64_t bank_bits(unsigned available, unsigned plenty) {
+    const auto& table = kUniverse<kNoReturnHeld>;
+    return table.by_available[available][0] & table.by_plenty[plenty][0];
+}
+inline constexpr auto kBankSlices = [] {
+    std::array<BankSlice, kBankMasks * kBankMasks> slices{};
+    unsigned offset = 0;
+    for (unsigned a = 0; a < kBankMasks; ++a) {
+        for (unsigned p = 0; p < kBankMasks; ++p) {
+            if (p & ~a) continue;
+            const auto count = static_cast<std::uint8_t>(std::popcount(bank_bits(a, p)));
+            slices[a * kBankMasks + p] = {static_cast<std::uint16_t>(offset), count};
+            offset += count;
+        }
+    }
+    return slices;
+}();
+inline constexpr auto kBankRows = [] {
+    constexpr auto last = kBankSlices.back();
+    std::array<TurnChoice, last.first + last.count> rows{};
+    std::size_t row = 0;
+    for (unsigned a = 0; a < kBankMasks; ++a) {
+        for (unsigned p = 0; p < kBankMasks; ++p) {
+            if (p & ~a) continue;
+            for (auto bits = bank_bits(a, p); bits; bits &= bits - 1) {
+                rows[row++].primary.token_delta = kUniverse<kNoReturnHeld>.deltas[std::countr_zero(bits)];
+            }
+        }
+    }
+    return rows;
+}();
+static_assert(kBankRows.size() < 65536);
+
 }  // namespace take_set
 
 // Take choices of the current actor at a stable MAIN decision. Empty exactly when
@@ -312,17 +353,32 @@ public:
             case kHoldLimit: select<kHoldLimit>(tokens, available, plenty); return;
             case kHoldLimit - 1: select<kHoldLimit - 1>(tokens, available, plenty); return;
             case kHoldLimit - 2: select<kHoldLimit - 2>(tokens, available, plenty); return;
-            default: select<kNoReturnHeld>(tokens, available, plenty); return;
+            default: {
+                const auto slice = kBankSlices[available * kBankMasks + plenty];
+                bank_rows_ = kBankRows.data() + slice.first;
+                size_ = slice.count;
+                return;
+            }
         }
     }
 
     std::size_t size() const noexcept { return size_; }
 
-    // Fills `size()` rows from `first` in choice-key order, writing only the token delta
-    // and the eligible nobles. Precondition: every row is a freshly default-constructed
-    // `TurnChoice` -- a MAIN `Take` with every other field empty -- as after `clear()`
-    // and `resize()` of the output.
-    void write_choices(TurnChoice* first, const SlotMask eligible) const {
+    // The caller reserved space for the whole decision. Construct the suffix
+    // directly from the bank table or from the selected hand-dependent deltas.
+    void append(std::vector<TurnChoice>& choices, SlotMask eligible) const {
+        if (size_ == 0) return;
+        const auto prefix = choices.size();
+        const auto count = prefix + size_;
+        if (bank_rows_) {
+            choices.insert(choices.end(), bank_rows_, bank_rows_ + size_);
+            if (eligible) {
+                for (auto i = prefix; i < count; ++i) choices[i].eligible_nobles = eligible;
+            }
+            return;
+        }
+        choices.resize(count);
+        auto* first = choices.data() + prefix;
         static_assert(PrimaryFamily{} == PrimaryFamily::Take && DecisionPhase{} == DecisionPhase::Main);
         for (std::size_t word = 0; word < words_; ++word) {
             for (std::uint64_t bits = bits_[word]; bits != 0; bits &= bits - 1) {
@@ -355,6 +411,7 @@ private:
         size_ = take_set::count_bits<Table::kWords>(bits_);
     }
 
+    const TurnChoice* bank_rows_ = nullptr;
     const TokenDelta* deltas_ = nullptr;
     // Only the selected universe's first `words_` words are written or read.
     std::array<std::uint64_t, take_set::kMostWords> bits_;

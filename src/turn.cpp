@@ -88,6 +88,29 @@ struct EligibleNobles {
     }
 };
 
+// The source fields of a complete reservation offer never depend on card
+// identities. Construct the rows in bulk; only the twelve targets depend on
+// the board. Empty tiers and individual market holes use the sparse path.
+constexpr auto kFullReservations = [] {
+    std::array<std::array<TurnChoice, kTierCount + kMarketSlotCount>, 2> offers{};
+    for (unsigned gold = 0; gold < offers.size(); ++gold) {
+        for (unsigned i = 0; i < offers[gold].size(); ++i) {
+            auto& primary = offers[gold][i].primary;
+            primary.token_delta[kGoldIndex] = static_cast<std::int8_t>(gold);
+            if (i < kTierCount) {
+                primary.family = PrimaryFamily::ReserveBlind;
+                primary.source_tier.emplace(i + 1);
+            } else {
+                const auto index = i - kTierCount;
+                primary.family = PrimaryFamily::ReserveVisible;
+                primary.source_tier.emplace(index / kMarketSlotsPerTier + 1);
+                primary.source_slot.emplace(index % kMarketSlotsPerTier);
+            }
+        }
+    }
+    return offers;
+}();
+
 void main_choices(const State& state, const Catalog& catalog, std::vector<TurnChoice>& choices) {
     const PlayerState& player = state.players[state.current_player];
     const detail::PaymentBudget budget(player);
@@ -100,18 +123,21 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         market = purchases.market_mask();
     }
     const detail::TakeSet takes(state);
-    const std::size_t prefix = buys.size() + std::popcount((market << kTierCount) | decks);
+    constexpr unsigned full = (1U << (kMarketSlotCount + kTierCount)) - 1;
+    const auto reserve_mask = (market << kTierCount) | decks;
+    const bool full_offer = reserve_mask == full;
+    const std::size_t prefix = buys.size() + (full_offer ? kTierCount + kMarketSlotCount : std::popcount(reserve_mask));
     const std::size_t count = prefix + takes.size();
-    // Fresh MAIN/Take defaults for the entire list. Only family-specific fields
-    // need writing below, including when this buffer previously held CLEANUP.
-    choices.clear();
-    choices.resize(std::max<std::size_t>(1, count));
     const EligibleNobles eligible(state, catalog, budget);
+    choices.clear();
     if (count == 0) {
+        choices.resize(1);
         choices[0].primary.family = PrimaryFamily::PassForced;
         choices[0].eligible_nobles = eligible.current;
         return;
     }
+    choices.reserve(count);
+    choices.resize(full_offer ? buys.size() : prefix);
     TurnChoice* row = choices.data();
     for (const std::uint64_t key : buys) {
         TurnChoice& choice = *row++;
@@ -131,6 +157,19 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
         choice.eligible_nobles = eligible.current | eligible.unlocked[(key >> 7) & 7U];
     }
+    if (full_offer) {
+        const auto& rows = kFullReservations[state.bank_tokens[kGoldIndex] != 0];
+        choices.insert(choices.end(), rows.begin(), rows.end());
+        row = choices.data() + buys.size();
+        for (unsigned i = 0; i < kMarketSlotCount; ++i) {
+            row[kTierCount + i].primary.target_card_id = state.market_card_ids[i];
+        }
+        if (eligible.current) {
+            for (unsigned i = 0; i < rows.size(); ++i) row[i].eligible_nobles = eligible.current;
+        }
+        takes.append(choices, eligible.current);
+        return;
+    }
     const auto reservation = [&]() -> Primary& {
         TurnChoice& choice = *row++;
         choice.primary.token_delta[kGoldIndex] = state.bank_tokens[kGoldIndex] != 0;
@@ -142,19 +181,15 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         primary.family = PrimaryFamily::ReserveBlind;
         primary.source_tier.emplace(std::countr_zero(decks) + 1);
     }
-    const auto visible = [&](unsigned index) {
+    for (; market; market &= market - 1) {
+        const auto index = std::countr_zero(market);
         Primary& primary = reservation();
         primary.family = PrimaryFamily::ReserveVisible;
         primary.source_tier.emplace(index / kMarketSlotsPerTier + 1);
         primary.source_slot.emplace(index % kMarketSlotsPerTier);
         primary.target_card_id = state.market_card_ids[index];
-    };
-    if (market == (1U << kMarketSlotCount) - 1) {
-        for (unsigned i = 0; i < kMarketSlotCount; ++i) visible(i);
-    } else {
-        for (; market; market &= market - 1) visible(std::countr_zero(market));
     }
-    takes.write_choices(row, eligible.current);
+    takes.append(choices, eligible.current);
 }
 
 void require_phase(const Decision& decision, const TurnChoice& choice, const DecisionPhase phase) {

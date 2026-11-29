@@ -4,9 +4,12 @@
 #include "splendor/json.hpp"
 #include "splendor/sha256.hpp"
 
+#include "purchase_set.hpp"
+
 #include <algorithm>
 #include <array>
 #include <fstream>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -163,11 +166,20 @@ Catalog Catalog::load(const std::filesystem::path& path) {
             throw std::runtime_error("invalid card identity or category");
         }
         result.cards_[index] = card;
+        result.purchase_words_[index] = detail::PurchaseSet::catalog_word(card);
+        for (unsigned color = 0; color < kGemColorCount; ++color) {
+            for (unsigned held = card.cost[color]; held <= Catalog::kMaxBudget; ++held) {
+                result.within_budget_[color][held].insert(card.id);
+            }
+        }
         result.tiers_[card.tier - 1].insert(card.id);
     }
     for (std::size_t index = 0; index < nobles.size(); ++index) {
         if (nobles[index].id != index) throw std::runtime_error("invalid noble identity");
         result.nobles_[index] = nobles[index];
+        const auto& needs = nobles[index].requirements;
+        const unsigned total = std::accumulate(needs.begin(), needs.end(), 0U);
+        if (index == 0 || total < result.minimum_noble_bonuses_) result.minimum_noble_bonuses_ = total;
     }
     result.payload_sha256_ =
         Sha256::hex(Sha256::digest(canonical_catalog(contract, result.cards_, result.nobles_)));
@@ -179,9 +191,6 @@ void Catalog::throw_unknown_card() { throw std::out_of_range("unknown card id");
 
 void Catalog::throw_unknown_noble() { throw std::out_of_range("unknown noble id"); }
 
-const CardSet& Catalog::card_ids_for_tier(const std::uint8_t tier) const {
-    if (tier < 1 || tier > 3) throw std::invalid_argument("tier must be 1, 2, or 3");
-    return tiers_[tier - 1];
-}
+void Catalog::throw_unknown_tier() { throw std::invalid_argument("tier must be 1, 2, or 3"); }
 
 }  // namespace splendor

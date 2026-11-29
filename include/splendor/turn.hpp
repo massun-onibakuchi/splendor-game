@@ -117,9 +117,9 @@ PlayerView reveal(Decision&& decision);
 // A legal choice of a decision. Its identity is its fields; its key (`choice_key`) is
 // formatted only where a key is published, so generating a choice set formats none.
 struct TurnChoice {
-    DecisionPhase phase{};
     // MAIN: the primary effect. Never a later return or noble.
     Primary primary;
+    DecisionPhase phase{};
     // MAIN: the visible noble slots eligible once the primary's permanent bonus applies,
     // carried-over eligibility included. A set of possible or forced consequences, never
     // a selection.

@@ -12,6 +12,10 @@ namespace splendor {
 
 enum class Color : std::uint8_t { White, Blue, Green, Red, Black, Gold };
 
+namespace detail {
+class PurchaseSet;
+}  // namespace detail
+
 struct Card {
     std::uint16_t id{};
     std::uint8_t tier{};
@@ -48,17 +52,31 @@ public:
     }
     const std::array<Card, kCardCount>& cards() const noexcept { return cards_; }
     const std::array<Noble, kNobleCount>& nobles() const noexcept { return nobles_; }
-    const CardSet& card_ids_for_tier(std::uint8_t tier) const;
+    const CardSet& card_ids_for_tier(std::uint8_t tier) const {
+        if (tier < 1 || tier > kTierCount) [[unlikely]] throw_unknown_tier();
+        return tiers_[tier - 1];
+    }
+    unsigned minimum_noble_bonuses() const noexcept { return minimum_noble_bonuses_; }
     const std::string& contract() const noexcept { return contract_; }
     const std::string& payload_sha256() const noexcept { return payload_sha256_; }
 
 private:
+    friend class detail::PurchaseSet;
+
     [[noreturn]] static void throw_unknown_card();
     [[noreturn]] static void throw_unknown_noble();
+    [[noreturn]] static void throw_unknown_tier();
 
     std::array<CardSet, kTierCount> tiers_{};
     std::array<Card, kCardCount> cards_{};
     std::array<Noble, kNobleCount> nobles_{};
+    // Each card's cost and identity in purchase-key layout, so a decision quotes every
+    // target from one word apiece (src/purchase_set.hpp).
+    std::array<std::uint64_t, kCardCount> purchase_words_{};
+    // Intersect these five sets to find cards affordable without wildcards.
+    static constexpr unsigned kMaxBudget = kCardCount + gem_supply(kMaxPlayers);
+    std::array<std::array<CardSet, kMaxBudget + 1>, kGemColorCount> within_budget_{};
+    unsigned minimum_noble_bonuses_{};
     std::string contract_;
     std::string payload_sha256_;
 };

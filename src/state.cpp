@@ -1,5 +1,7 @@
 #include "splendor/state.hpp"
 
+#include "deck_support.hpp"
+
 #include "splendor/seed.hpp"
 #include "splendor/terminal.hpp"
 
@@ -18,6 +20,15 @@ ValidationResult invalid(std::string message) {
 template <typename T, std::size_t N>
 std::size_t sum_array(const std::array<T, N>& values) {
     return std::accumulate(values.begin(), values.end(), std::size_t{0});
+}
+
+template <typename Visit>
+void for_each_unknown_reserve(const State& state, Visit visit) {
+    for (const PlayerState& player : seated(state)) {
+        for (const auto& reserve : player.reserves) {
+            if (reserve && !reserve->card_id) visit(reserve->tier - 1);
+        }
+    }
 }
 
 }  // namespace
@@ -39,15 +50,24 @@ TierCounts tier_counts(const State& state, const Catalog& catalog) {
         counts.unknown[tier - 1] = (state.unknown_card_ids & catalog.card_ids_for_tier(tier)).size();
     }
     counts.deck = counts.unknown;
-    for (const PlayerState& player : seated(state)) {
-        for (const auto& reserve : player.reserves) {
-            if (!reserve || reserve->card_id) continue;
-            std::size_t& deck = counts.deck[reserve->tier - 1];
-            if (deck == 0) throw std::logic_error("unknown set is smaller than its concealed reserves");
-            --deck;
-        }
-    }
+    for_each_unknown_reserve(state, [&](std::size_t tier) {
+        if (counts.deck[tier] == 0) throw std::logic_error("unknown set is smaller than its concealed reserves");
+        --counts.deck[tier];
+    });
     return counts;
+}
+
+unsigned detail::nonempty_decks(const State& state, const Catalog& catalog) {
+    unsigned mask = 0;
+    std::array<unsigned, kTierCount> hidden{};
+    for_each_unknown_reserve(state, [&](std::size_t tier) { ++hidden[tier]; });
+    for (std::uint8_t t = 0; t < kTierCount; ++t) {
+        const CardSet unknown = state.unknown_card_ids & catalog.card_ids_for_tier(t + 1);
+        // Count only when a concealed identity could account for all remaining cards.
+        const bool nonempty = hidden[t] == 0 ? !unknown.empty() : unknown.size() > hidden[t];
+        mask |= static_cast<unsigned>(nonempty) << t;
+    }
+    return mask;
 }
 
 bool knows_own_reserves(const State& state, const std::uint8_t seat) noexcept {

@@ -269,7 +269,10 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
     std::size_t most_deltas = 0;
     std::size_t most_gains = 0;
     std::size_t most_returns = 0;
-    State state;
+    const Catalog catalog = load_catalog();
+    Decision decision = main_decision(splendor::initial_state(catalog, 2, kMaxGamePlies, 1));
+    State& state = decision.state;
+    std::vector<TurnChoice> choices;
     TokenCounts hand{};
     const std::function<void(std::size_t, int)> hands = [&](const std::size_t color, const int left) {
         if (color < splendor::kTokenColorCount) {
@@ -313,7 +316,11 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
                     traced.insert(delta);
                 }
             }
-            splendor::detail::normal_form_takes(state, normal);
+            splendor::detail::legal_choices(decision, catalog, choices);
+            normal.clear();
+            for (const TurnChoice& choice : choices) {
+                if (choice.primary.family == PrimaryFamily::Take) normal.push_back(choice.primary.token_delta);
+            }
             const std::set<TokenDelta> unique(normal.begin(), normal.end());
             ASSERT_EQ(unique.size(), normal.size()) << "a net delta has two descriptions";
             ASSERT_EQ(unique, traced) << "held " << held;
@@ -444,7 +451,7 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
     const TurnChoice full = find_main(
         choices_of(main_decision(base), catalog), PrimaryFamily::ReserveVisible, tier_one);
     for (const std::size_t kept : {1U, 0U}) {
-        // Tier-one inventory beyond `kept` becomes the opponent's purchases.
+        // One tier-one card is in a concealed reserve; the rest beyond `kept` were bought.
         State state = base;
         std::vector<std::uint16_t> tier_one_deck;
         for (const std::uint16_t id : state.unknown_card_ids) {
@@ -454,8 +461,16 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
         for (std::size_t index = 0; index < removed; ++index) {
             state.unknown_card_ids.erase(tier_one_deck[index]);
         }
-        state.players[1 - state.current_player].purchased_cards = static_cast<std::uint8_t>(removed);
-        state.players[1 - state.current_player].bonuses[0] = static_cast<std::uint8_t>(removed);
+        auto& opponent = state.players[1 - state.current_player];
+        opponent.reserves[0] = splendor::Reserve{1, tier_one_deck.front(), true};
+        opponent.purchased_cards = static_cast<std::uint8_t>(removed - 1);
+        opponent.bonuses[0] = opponent.purchased_cards;
+        // From the actor's view this concealed card is unknown but cannot be drawn.
+        const auto view = main_decision(splendor::observe(state, state.current_player));
+        const auto seen = choices_of(view, catalog);
+        EXPECT_EQ(std::any_of(seen.begin(), seen.end(), [&](const TurnChoice& choice) {
+            return choice.primary.family == PrimaryFamily::ReserveBlind && tier_one(choice);
+        }), kept != 0);
         const Decision root = main_decision(state);
         const TurnChoice& reserve =
             find_main(choices_of(root, catalog), PrimaryFamily::ReserveVisible, tier_one);

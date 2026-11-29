@@ -190,6 +190,23 @@ private:
 #endif
     }
 
+    // No gold: subtract discounts in the packed word itself. Discount bytes
+    // below the colours are zero, so card identity survives unchanged.
+    static std::uint64_t discounted_word(std::uint64_t cost, std::uint64_t bonuses) {
+#if defined(__x86_64__) && defined(__SSE2__)
+        return _mm_cvtsi128_si64(_mm_subs_epu8(_mm_cvtsi64_si128(cost), _mm_cvtsi64_si128(bonuses)));
+#elif defined(__AARCH64EL__) && defined(__ARM_NEON)
+        return vget_lane_u64(vreinterpret_u64_u8(vqsub_u8(vcreate_u8(cost), vcreate_u8(bonuses))), 0);
+#else
+        auto result = cost & kIdentity;
+        for (unsigned shift = 24; shift < 64; shift += 8) {
+            const auto need = (cost >> shift) & 255U, discount = (bonuses >> shift) & 255U;
+            if (need > discount) result |= (need - discount) << shift;
+        }
+        return result;
+#endif
+    }
+
     void collect_without_gold(const State& state, const PlayerState& actor, const Catalog& catalog,
                               const PaymentBudget& budget) {
         const auto funds = budget.available_bytes();
@@ -214,12 +231,16 @@ private:
         }
         can_reserve_ = held < kReserveSlotsPerPlayer;
         std::size_t n = 0;
-        for (unsigned mask = board_mask(affordable, ids); mask; mask &= mask - 1) {
-            const auto i = static_cast<unsigned>(std::countr_zero(mask));
-            const Card& card = catalog.cards_[ids[i]];
-            const auto pos = i < kMarketSlotCount ? i : market_index(card.tier, i - kMarketSlotCount);
-            minimum_[n++] = (i < kMarketSlotCount ? kVisibleBuy : 0) | (__builtin_bswap64(budget.colored_cost(card)))
-                | (pos << 10) | (static_cast<unsigned>(card.bonus) << 7) | card.id;
+        const auto bonuses = __builtin_bswap64(budget.bonus_bytes());
+        const unsigned mask = board_mask(affordable, ids);
+        for (unsigned slots = mask >> kMarketSlotCount; slots; slots &= slots - 1) {
+            const auto slot = std::countr_zero(slots);
+            const auto pos = market_index(actor.reserves[slot]->tier, slot);
+            minimum_[n++] = discounted_word(catalog.purchase_words_[ids[kMarketSlotCount + slot]], bonuses) | (pos << 10);
+        }
+        for (unsigned slots = mask & ((1U << kMarketSlotCount) - 1); slots; slots &= slots - 1) {
+            const auto i = std::countr_zero(slots);
+            minimum_[n++] = discounted_word(catalog.purchase_words_[ids[i]], bonuses) | kVisibleBuy | (i << 10);
         }
         keys_ = std::span<std::uint64_t>(minimum_.data(), n);
     }
@@ -354,8 +375,7 @@ private:
             const auto key = minimum_[i];
             const auto minimum = __builtin_bswap64(key & ~(kVisibleBuy | kIdentity));
             const auto source = key & (kVisibleBuy | kIdentity);
-            budget.alternatives(minimum, [&](const std::uint64_t payment) {
-                const auto alternative = __builtin_bswap64(payment) | source;
+            const auto emit = [&](std::uint64_t alternative) {
                 if (used < kLanes) {
                     minimum_[used++] = alternative;
                     return;
@@ -366,7 +386,21 @@ private:
                     extra = &spill;
                 }
                 extra->push_back(alternative);
-            });
+            };
+            const auto spare = budget.gold() - static_cast<unsigned>(minimum / kGoldUnit);
+            if (spare == 1) {
+                // A single spare gold replaces one token of each paid colour.
+                // Offsets are in key order already; do not unpack and re-pack a payment.
+                auto colors = (key & ~kVisibleBuy) & 0xffffffffff000000ULL;
+                colors = (colors + 0x7f7f7f7f7f000000ULL) & 0x8080808080000000ULL;
+                while (colors) {
+                    const auto bit = colors & -colors;
+                    emit(key - (bit >> 7) + (1U << 16));
+                    colors &= colors - 1;
+                }
+            } else if (spare > 1) {
+                budget.alternatives(minimum, [&](std::uint64_t p) { emit(__builtin_bswap64(p) | source); });
+            }
         }
         keys_ = extra ? std::span<std::uint64_t>(*extra) : std::span<std::uint64_t>(minimum_.data(), used);
     }

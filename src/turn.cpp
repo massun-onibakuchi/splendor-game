@@ -139,13 +139,13 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     choices.reserve(count);
     choices.resize(full_offer ? buys.size() : prefix);
     TurnChoice* row = choices.data();
-    for (const std::uint64_t key : buys) {
+    const auto emit_buy = [&]<bool Visible>(std::uint64_t key) {
         TurnChoice& choice = *row++;
         Primary& primary = choice.primary;
         const auto pos = (key >> 10) & 15U;
         const auto slot = static_cast<std::uint8_t>(pos % kMarketSlotsPerTier);
         primary.source_tier.emplace(pos / kMarketSlotsPerTier + 1);
-        if (key & detail::PurchaseSet::kVisibleBuy) {
+        if constexpr (Visible) {
             primary.family = PrimaryFamily::BuyVisible;
             primary.source_slot.emplace(slot);
         } else {
@@ -156,7 +156,13 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         primary.target_card_id.emplace(key & 127U);
         primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
         choice.eligible_nobles = eligible.current | eligible.unlocked[(key >> 7) & 7U];
+    };
+    // One boundary in sorted keys, not a family dispatch for every payment.
+    auto buy = buys.begin();
+    while (buy != buys.end() && !(*buy & detail::PurchaseSet::kVisibleBuy)) {
+        emit_buy.template operator()<false>(*buy++);
     }
+    while (buy != buys.end()) emit_buy.template operator()<true>(*buy++);
     if (full_offer) {
         const auto& rows = kFullReservations[state.bank_tokens[kGoldIndex] != 0];
         choices.insert(choices.end(), rows.begin(), rows.end());

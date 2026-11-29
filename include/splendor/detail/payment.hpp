@@ -8,54 +8,49 @@
 
 namespace splendor::detail {
 
-// Appends every payment of the remaining `need[color..]`, gold covering each shortfall,
-// in ascending coloured-token order per colour. `least_gold[c]` is the gold colours
-// `c..` need however many coloured tokens they spend; counts that would leave more gold
-// owed than the player holds are skipped, which removes only paymentless subtrees.
-inline void append_payments(
-    const PlayerState& player,
-    const std::array<int, kGemColorCount>& need,
-    const std::array<int, kGemColorCount + 1>& least_gold,
-    const std::size_t color,
-    const int gold,
-    std::array<std::uint8_t, kTokenColorCount>& payment,
-    std::vector<std::array<std::uint8_t, kTokenColorCount>>& out) {
-    constexpr auto kGold = static_cast<std::size_t>(Color::Gold);
-    const int held_gold = player.tokens[kGold];
-    if (color == kGemColorCount) {
-        if (gold <= held_gold) {
-            payment[kGold] = static_cast<std::uint8_t>(gold);
-            out.push_back(payment);
-            payment[kGold] = 0;
-        }
+// A maximum-colour payment spends the least possible gold. Every other payment
+// substitutes some of the remaining gold for those coloured tokens, and each
+// substitution vector describes exactly one payment.
+using Payment = std::array<std::uint8_t, kTokenColorCount>;
+
+template <typename Emit>
+void visit_substitutions(Payment& payment, std::size_t color, const int spare, const Emit& emit) {
+    constexpr auto gold = static_cast<std::size_t>(Color::Gold);
+    while (color < kGemColorCount && payment[color] == 0) ++color;
+    if (spare == 0 || color == kGemColorCount) {
+        emit(payment);
         return;
     }
-    const int maximum = std::min<int>(player.tokens[color], need[color]);
-    const int minimum = std::max(0, need[color] + gold + least_gold[color + 1] - held_gold);
-    for (int colored = minimum; colored <= maximum; ++colored) {
-        payment[color] = static_cast<std::uint8_t>(colored);
-        append_payments(
-            player, need, least_gold, color + 1, gold + need[color] - colored, payment, out);
+    const auto full = payment[color];
+    const auto mandatory = payment[gold];
+    // Ascending coloured payment order, as in the serialized key.
+    for (int replace = std::min<int>(full, spare); replace >= 0; --replace) {
+        payment[color] = static_cast<std::uint8_t>(full - replace);
+        payment[gold] = static_cast<std::uint8_t>(mandatory + replace);
+        visit_substitutions(payment, color + 1, spare - replace, emit);
     }
-    payment[color] = 0;
 }
 
-inline void payment_variants(
-    const PlayerState& player,
-    const Card& card,
-    std::vector<std::array<std::uint8_t, kTokenColorCount>>& out) {
+template <typename Emit>
+void for_each_payment(const PlayerState& player, const Card& card, const Emit& emit) {
+    constexpr auto gold = static_cast<std::size_t>(Color::Gold);
+    Payment payment{};
+    int mandatory = 0;
+    for (std::size_t color = 0; color < kGemColorCount; ++color) {
+        const int need = std::max(0, static_cast<int>(card.cost[color]) - player.bonuses[color]);
+        payment[color] = static_cast<std::uint8_t>(std::min<int>(need, player.tokens[color]));
+        mandatory += need - payment[color];
+    }
+    const int spare = player.tokens[gold] - mandatory;
+    if (spare < 0) return;
+    payment[gold] = static_cast<std::uint8_t>(mandatory);
+    if (spare == 0) emit(payment);
+    else visit_substitutions(payment, 0, spare, emit);
+}
+
+inline void payment_variants(const PlayerState& player, const Card& card, std::vector<Payment>& out) {
     out.clear();
-    std::array<int, kGemColorCount> need{};
-    for (std::size_t color = 0; color < need.size(); ++color) {
-        need[color] = std::max(0, static_cast<int>(card.cost[color]) - player.bonuses[color]);
-    }
-    std::array<int, kGemColorCount + 1> least_gold{};
-    for (std::size_t color = kGemColorCount; color-- > 0;) {
-        least_gold[color] = least_gold[color + 1]
-            + std::max(0, need[color] - static_cast<int>(player.tokens[color]));
-    }
-    std::array<std::uint8_t, kTokenColorCount> payment{};
-    append_payments(player, need, least_gold, 0, 0, payment, out);
+    for_each_payment(player, card, [&](const Payment& payment) { out.push_back(payment); });
 }
 
 }  // namespace splendor::detail

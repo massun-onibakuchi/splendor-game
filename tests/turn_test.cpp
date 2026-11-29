@@ -269,7 +269,10 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
     std::size_t most_deltas = 0;
     std::size_t most_gains = 0;
     std::size_t most_returns = 0;
-    State state;
+    const Catalog catalog = load_catalog();
+    Decision decision = main_decision(splendor::initial_state(catalog, 2, kMaxGamePlies, 1));
+    State& state = decision.state;
+    std::vector<TurnChoice> choices;
     TokenCounts hand{};
     const std::function<void(std::size_t, int)> hands = [&](const std::size_t color, const int left) {
         if (color < splendor::kTokenColorCount) {
@@ -313,7 +316,11 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
                     traced.insert(delta);
                 }
             }
-            splendor::detail::normal_form_takes(state, normal);
+            splendor::detail::legal_choices(decision, catalog, choices);
+            normal.clear();
+            for (const TurnChoice& choice : choices) {
+                if (choice.primary.family == PrimaryFamily::Take) normal.push_back(choice.primary.token_delta);
+            }
             const std::set<TokenDelta> unique(normal.begin(), normal.end());
             ASSERT_EQ(unique.size(), normal.size()) << "a net delta has two descriptions";
             ASSERT_EQ(unique, traced) << "held " << held;

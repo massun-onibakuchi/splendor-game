@@ -112,15 +112,6 @@ inline void discard_variants(
 // three are available), or two of one colour with at least four in the bank.
 void token_takes(const State& state, std::vector<TokenCounts>& takes);
 
-// Every take of the state's current actor in gain/give normal form, as net deltas
-// written over `deltas`, grouped by gain: a gain `G`, a sub-multiset of an official take
-// (`token_takes`), less a return `R` of colours outside `G`, gold allowed, with
-// `|R| = max(0, held + |G| - 10)`. A gain that is not itself an official take is legal
-// only when the hand ends at exactly ten. Each net delta of an official take followed by
-// any complete return appears exactly once, as `(G, R) = (delta+, delta-)`; the empty gain
-// at ten held tokens is the null move.
-void normal_form_takes(const State& state, std::vector<TokenDelta>& deltas);
-
 // Moves `delta` between the bank and `seat`'s holding; token movement is always paired
 // with the bank, so conservation has one authority.
 void apply_token_delta(

@@ -2,7 +2,7 @@
 #include "splendor/seed.hpp"
 #include "splendor/catalog.hpp"
 #include "splendor/state.hpp"
-#include "picosha2/picosha2.h"
+#include "splendor/sha256.hpp"
 
 #include <gtest/gtest.h>
 
@@ -20,7 +20,8 @@ namespace {
 using namespace splendor;
 
 // The seed law by its definition: the first eight bytes, big-endian, of SHA-256 over the
-// RFC 8785 object {contract, coordinates (decimal strings), domain, root (decimal string)}.
+// RFC 8785 object {contract, coordinates (decimal strings), domain, root (decimal string)},
+// hashed byte-wise through the streaming path rather than the cached first block.
 std::uint64_t reference_derive64(
     const std::uint64_t root, const std::string& domain, const std::vector<std::uint64_t>& coordinates) {
     std::string preimage = "{\"contract\":\"" + std::string(kSeedContract) + "\",\"coordinates\":[";
@@ -29,11 +30,10 @@ std::uint64_t reference_derive64(
         preimage += '"' + std::to_string(coordinates[index]) + '"';
     }
     preimage += "],\"domain\":\"" + domain + "\",\"root\":\"" + std::to_string(root) + "\"}";
-    std::array<unsigned char, picosha2::k_digest_size> digest{};
-    picosha2::hash256(preimage.begin(), preimage.end(), digest.begin(), digest.end());
-    std::uint64_t value = 0;
-    for (std::size_t byte = 0; byte < 8; ++byte) value = (value << 8) | digest[byte];
-    return value;
+    Sha256 hash;
+    for (const char byte : preimage) hash.update(std::string_view(&byte, 1));
+    const Sha256::Digest digest = hash.finish();
+    return (std::uint64_t{digest[0]} << 32U) | digest[1];
 }
 
 TEST(CatalogSeedStateTest, TheSeedLawIsItsDefinitionForEveryShapeOfInput) {

@@ -1,20 +1,43 @@
-#include "splendor/play/json.hpp"
+#include "splendor/json.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <system_error>
 
-namespace splendor::play {
+#include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+
+namespace splendor {
 namespace {
 
 [[noreturn]] void mismatch(const std::string_view what, const char* expected) {
     throw std::invalid_argument(std::string(what) + " must be " + expected);
 }
+
+// JSON numbers read and write with a period whatever the process's `LC_NUMERIC`: the
+// calling thread uses the C numeric locale for the scope.
+class CNumericScope {
+public:
+    CNumericScope() : previous_(uselocale(c_numeric())) {}
+    ~CNumericScope() { uselocale(previous_); }
+    CNumericScope(const CNumericScope&) = delete;
+    CNumericScope& operator=(const CNumericScope&) = delete;
+
+private:
+    static locale_t c_numeric() {
+        static const locale_t locale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+        return locale;
+    }
+    locale_t previous_;
+};
 
 class Parser {
 public:
@@ -145,14 +168,18 @@ private:
         expect('"');
         std::string out;
         for (;;) {
+            // Copy each run of plain characters at once; only escapes go byte by byte.
+            const std::size_t run = at_;
+            while (at_ < text_.size()) {
+                const auto c = static_cast<unsigned char>(text_[at_]);
+                if (c == '"' || c == '\\' || c < 0x20) break;
+                ++at_;
+            }
+            out.append(text_.data() + run, at_ - run);
             if (at_ >= text_.size()) fail("unterminated string");
             const char c = text_[at_++];
             if (c == '"') return out;
-            if (static_cast<unsigned char>(c) < 0x20) fail("control character in string");
-            if (c != '\\') {
-                out.push_back(c);
-                continue;
-            }
+            if (c != '\\') fail("control character in string");
             if (at_ >= text_.size()) fail("truncated escape");
             switch (const char e = text_[at_++]) {
                 case '"': out.push_back('"'); break;
@@ -216,13 +243,22 @@ private:
                 if (std::from_chars(first, last, value).ec == std::errc{}) return Json(value);
             }
         }
-        // `strtod` rather than floating `from_chars`, which older macOS deployment targets lack.
-        const std::string literal_text(first, last);
-        char* end = nullptr;
-        const double value = std::strtod(literal_text.c_str(), &end);
-        if (end != literal_text.c_str() + literal_text.size() || !std::isfinite(value)) {
-            fail("invalid number");
+        // `strtod` rather than floating `from_chars`, which older macOS deployment targets
+        // lack; a literal is copied only to terminate it, on the stack when it is short.
+        const std::size_t size = static_cast<std::size_t>(last - first);
+        char stack[64];
+        std::string heap;
+        char* terminated = stack;
+        if (size < sizeof stack) {
+            std::memcpy(stack, first, size);
+            stack[size] = '\0';
+        } else {
+            heap.assign(first, last);
+            terminated = heap.data();
         }
+        char* end = nullptr;
+        const double value = std::strtod(terminated, &end);
+        if (end != terminated + size || !std::isfinite(value)) fail("invalid number");
         return Json(value);
     }
 
@@ -232,7 +268,10 @@ private:
 
 }  // namespace
 
-Json Json::parse(const std::string_view text) { return Parser(text).document(); }
+Json Json::parse(const std::string_view text) {
+    const CNumericScope numeric;
+    return Parser(text).document();
+}
 
 bool Json::is_number() const noexcept {
     return std::holds_alternative<std::int64_t>(value_) || std::holds_alternative<std::uint64_t>(value_)
@@ -366,6 +405,7 @@ void Json::dump_to(std::string& out) const {
             } else if constexpr (std::is_same_v<T, double>) {
                 // The shortest of 15-17 significant digits that reads back exactly.
                 char buffer[32];
+                const CNumericScope numeric;
                 for (int precision = 15; precision <= 17; ++precision) {
                     std::snprintf(buffer, sizeof buffer, "%.*g", precision, value);
                     if (std::strtod(buffer, nullptr) == value) break;
@@ -428,4 +468,4 @@ bool Json::operator==(const Json& other) const {
     return value_ == other.value_;
 }
 
-}  // namespace splendor::play
+}  // namespace splendor

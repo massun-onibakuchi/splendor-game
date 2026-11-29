@@ -16,8 +16,11 @@ depends on one. The CMake package is `SplendorGame` (targets `splendor::game` an
 `splendor::play`); it installs the standard catalog and names it `SplendorGame_CATALOG`. A
 consumer that adds this directory instead reads `SPLENDOR_GAME_CATALOG`.
 
-`splendor::game` holds no JSON and no host. `splendor::play` builds hosts and boards on it:
-the [native match host](play.md) and the [presentation renderings](../../include/splendor/play/render.hpp)
+`splendor::game` holds no host. It owns the one [JSON value and parser](../../include/splendor/json.hpp)
+and the one [SHA-256](../../include/splendor/sha256.hpp) of the engine and its consumers:
+catalogs, seeds, host logs and downstream configurations and digests use them, and a
+consumer MUST NOT carry a second JSON parser or SHA-256. `splendor::play` builds hosts and
+boards on it: the [native match host](play.md) and the [presentation renderings](../../include/splendor/play/render.hpp)
 of boards, choices and results that Python and WebAssembly hosts share, so neither carries
 a second host or renderer.
 

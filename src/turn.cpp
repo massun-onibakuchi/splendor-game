@@ -104,10 +104,12 @@ static_assert(gem_supply(kMaxPlayers) < 16 && kGoldSupply < 16);
 
 void main_choices(const State& state, const Catalog& catalog, std::vector<TurnChoice>& choices) {
     const PlayerState& player = state.players[state.current_player];
-    thread_local std::vector<std::uint32_t> buys;
+    const detail::PaymentBudget budget(player);
+    thread_local std::vector<std::uint32_t> purchase_buffer;
+    auto& buys = purchase_buffer;
     buys.clear();
     const auto collect = [&](std::uint16_t id, std::uint32_t source) {
-        detail::for_each_payment(player, catalog.card(id), [&](const detail::Payment& payment) {
+        budget.payments(catalog.card(id), [&](const detail::Payment& payment) {
             std::uint32_t digits = 0;
             for (const auto count : payment) digits = (digits << 4) | count;
             buys.push_back((digits << 4) | source);
@@ -141,10 +143,12 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     const detail::TakeSet takes(state);
     const std::size_t prefix = buys.size() + std::popcount(decks) + std::popcount(market);
     const std::size_t count = prefix + takes.size();
+    // Fresh MAIN/Take defaults for the entire list. Only family-specific fields
+    // need writing below, including when this buffer previously held CLEANUP.
+    choices.clear();
     choices.resize(std::max<std::size_t>(1, count));
     const EligibleNobles eligible(state, catalog);
     if (count == 0) {
-        choices[0] = {};
         choices[0].primary.family = PrimaryFamily::PassForced;
         choices[0].eligible_nobles = eligible.current;
         return;
@@ -152,7 +156,6 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     TurnChoice* row = choices.data();
     for (std::uint32_t key : buys) {
         TurnChoice& choice = *row++;
-        choice = {};
         Primary& primary = choice.primary;
         const auto pos = key & 15U;
         const auto slot = static_cast<std::uint8_t>(pos % kMarketSlotsPerTier);
@@ -176,7 +179,6 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     }
     const auto reservation = [&]() -> Primary& {
         TurnChoice& choice = *row++;
-        choice = {};
         choice.primary.token_delta[kGoldIndex] = state.bank_tokens[kGoldIndex] != 0;
         choice.eligible_nobles = eligible.current;
         return choice.primary;

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "splendor/episode.hpp"
+#include "splendor/json.hpp"
 #include "splendor/replay.hpp"
-#include "splendor/play/json.hpp"
 
 #include <cstdint>
 #include <memory>

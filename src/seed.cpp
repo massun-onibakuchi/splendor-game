@@ -1,7 +1,8 @@
 #include "splendor/seed.hpp"
 
 #include "splendor/contracts.hpp"
-#include "sha256_internal.hpp"
+#include "splendor/json.hpp"
+#include "splendor/sha256.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,27 +17,16 @@
 namespace splendor {
 namespace {
 
-using detail::Sha256;
-
-void append_json_string(std::string& out, const std::string_view value) {
-    out.push_back('"');
-    for (const unsigned char ch : value) {
-        switch (ch) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (ch < 0x20) {
-                    throw std::invalid_argument("seed domain contains a control character");
-                }
-                out.push_back(static_cast<char>(ch));
-        }
+// RFC 8785 string bytes of a seed domain; a domain may carry no control character beyond
+// those with short escapes.
+void append_domain(std::string& out, const std::string_view domain) {
+    if (std::any_of(domain.begin(), domain.end(), [](const char ch) {
+            const auto byte = static_cast<unsigned char>(ch);
+            return byte < 0x20 && ch != '\b' && ch != '\f' && ch != '\n' && ch != '\r' && ch != '\t';
+        })) {
+        throw std::invalid_argument("seed domain contains a control character");
     }
-    out.push_back('"');
+    append_quoted(out, domain);
 }
 
 // A decimal string needs no escaping.
@@ -73,7 +63,7 @@ void write_seed_preimage(
         append_quoted_decimal(out, coordinates[index]);
     }
     out += "],\"domain\":";
-    append_json_string(out, domain);
+    append_domain(out, domain);
     out += ",\"root\":";
     append_quoted_decimal(out, root);
     out.push_back('}');

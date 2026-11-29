@@ -16,7 +16,7 @@ cdef extern from *:
     #include "splendor/play/render.hpp"
 
     namespace play_shim {
-    using splendor::play::Json;
+    using splendor::Json;
     using splendor::play::Match;
 
     static Match* create(const splendor::Catalog& catalog, const std::string& host,

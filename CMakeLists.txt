@@ -31,6 +31,7 @@ add_library(splendor_game
   src/effects.cpp
   src/episode.cpp
   src/game_episode.cpp
+  src/json.cpp
   src/match.cpp
   src/primary.cpp
   src/replay.cpp
@@ -45,13 +46,12 @@ target_include_directories(splendor_game
   PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
     "$<BUILD_INTERFACE:${SPLENDOR_GAME_GENERATED}>"
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
-  PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_options(splendor_game PRIVATE -Wall -Wextra -Wpedantic)
 
-# Hosts and boards: presentation over the game library. The game library itself has no
-# JSON and no host.
-add_library(splendor_play src/play/json.cpp src/play/match.cpp src/play/render.cpp)
+# Hosts and boards: presentation over the game library, which holds no host. JSON and
+# SHA-256 are the game library's (`splendor/json.hpp`, `splendor/sha256.hpp`).
+add_library(splendor_play src/play/match.cpp src/play/render.cpp)
 add_library(splendor::play ALIAS splendor_play)
 set_target_properties(splendor_play PROPERTIES EXPORT_NAME play)
 target_link_libraries(splendor_play PUBLIC splendor_game)
@@ -73,8 +73,6 @@ if(SPLENDOR_GAME_INSTALL)
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
   install(DIRECTORY include/ "${SPLENDOR_GAME_GENERATED}/" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
   install(DIRECTORY data/ DESTINATION "${SPLENDOR_GAME_DATADIR}")
-  install(FILES third_party/picosha2/LICENSE
-    DESTINATION "${SPLENDOR_GAME_DATADIR}/licenses" RENAME picosha2.txt)
   install(EXPORT SplendorGameTargets FILE SplendorGameTargets.cmake NAMESPACE splendor::
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/SplendorGame")
   configure_package_config_file(cmake/SplendorGameConfig.cmake.in
@@ -112,11 +110,11 @@ add_executable(splendor_game_tests
   tests/main_choice_test.cpp
   tests/match_host_test.cpp
   tests/match_test.cpp
-  tests/play_json_test.cpp
+  tests/json_test.cpp
   tests/player_count_test.cpp
+  tests/sha256_test.cpp
   tests/turn_test.cpp)
 target_link_libraries(splendor_game_tests PRIVATE splendor::play GTest::gtest_main)
-target_include_directories(splendor_game_tests PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
 target_compile_definitions(splendor_game_tests PRIVATE
   SPLENDOR_GAME_CATALOG="${SPLENDOR_GAME_CATALOG}")
 target_compile_options(splendor_game_tests PRIVATE -Wall -Wextra -Wpedantic)

@@ -1,14 +1,12 @@
 #include "splendor/catalog.hpp"
 
 #include "splendor/contracts.hpp"
-#include "picosha2/picosha2.h"
+#include "splendor/json.hpp"
+#include "splendor/sha256.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <fstream>
-#include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -16,173 +14,70 @@
 namespace splendor {
 namespace {
 
-class JsonCursor {
-public:
-    explicit JsonCursor(std::string_view input) : input_(input) {}
-
-    void whitespace() {
-        while (position_ < input_.size()
-               && std::isspace(static_cast<unsigned char>(input_[position_])) != 0) {
-            ++position_;
-        }
-    }
-
-    bool consume(char expected) {
-        whitespace();
-        if (position_ < input_.size() && input_[position_] == expected) {
-            ++position_;
-            return true;
-        }
-        return false;
-    }
-
-    void expect(char expected) {
-        if (!consume(expected)) fail(std::string("expected '") + expected + "'");
-    }
-
-    std::string string() {
-        whitespace();
-        if (position_ >= input_.size() || input_[position_] != '"') fail("expected string");
-        ++position_;
-        std::string result;
-        while (position_ < input_.size()) {
-            const unsigned char ch = input_[position_++];
-            if (ch == '"') return result;
-            if (ch == '\\') {
-                if (position_ >= input_.size()) fail("truncated string escape");
-                const char escaped = input_[position_++];
-                switch (escaped) {
-                    case '"': result.push_back('"'); break;
-                    case '\\': result.push_back('\\'); break;
-                    case '/': result.push_back('/'); break;
-                    case 'b': result.push_back('\b'); break;
-                    case 'f': result.push_back('\f'); break;
-                    case 'n': result.push_back('\n'); break;
-                    case 'r': result.push_back('\r'); break;
-                    case 't': result.push_back('\t'); break;
-                    default: fail("unsupported catalog string escape");
-                }
-                continue;
-            }
-            if (ch < 0x20) fail("control character in string");
-            result.push_back(static_cast<char>(ch));
-        }
-        fail("unterminated string");
-    }
-
-    std::uint64_t unsigned_integer() {
-        whitespace();
-        if (position_ >= input_.size() || !std::isdigit(static_cast<unsigned char>(input_[position_]))) {
-            fail("expected unsigned integer");
-        }
-        if (input_[position_] == '0' && position_ + 1 < input_.size()
-            && std::isdigit(static_cast<unsigned char>(input_[position_ + 1]))) {
-            fail("leading zero in integer");
-        }
-        std::uint64_t result = 0;
-        while (position_ < input_.size()
-               && std::isdigit(static_cast<unsigned char>(input_[position_])) != 0) {
-            const unsigned digit = static_cast<unsigned>(input_[position_++] - '0');
-            if (result > (std::numeric_limits<std::uint64_t>::max() - digit) / 10U) {
-                fail("integer overflow");
-            }
-            result = result * 10U + digit;
-        }
-        return result;
-    }
-
-    void finish() {
-        whitespace();
-        if (position_ != input_.size()) fail("trailing JSON content");
-    }
-
-    [[noreturn]] void fail(const std::string& message) const {
-        throw std::runtime_error(
-            "catalog JSON at byte " + std::to_string(position_) + ": " + message);
-    }
-
-private:
-    std::string_view input_;
-    std::size_t position_{};
-};
-
-template <typename T>
-T narrow(JsonCursor& cursor, const std::uint64_t value, const char* field) {
-    if (value > std::numeric_limits<T>::max()) cursor.fail(std::string(field) + " is out of range");
-    return static_cast<T>(value);
+// A fixed-length array: a catalog row or a gem vector.
+const Json::Array& row(const Json& value, const std::size_t size, const char* what) {
+    const Json::Array& items = value.as_array(what);
+    if (items.size() != size) throw std::invalid_argument(std::string(what) + " has the wrong length");
+    return items;
 }
 
-Color parse_color(JsonCursor& cursor) {
-    const std::string value = cursor.string();
-    if (value == "white") return Color::White;
-    if (value == "blue") return Color::Blue;
-    if (value == "green") return Color::Green;
-    if (value == "red") return Color::Red;
-    if (value == "black") return Color::Black;
-    cursor.fail("unknown color");
+Color parse_color(const Json& value) {
+    const std::string& name = value.as_string("card bonus");
+    if (name == "white") return Color::White;
+    if (name == "blue") return Color::Blue;
+    if (name == "green") return Color::Green;
+    if (name == "red") return Color::Red;
+    if (name == "black") return Color::Black;
+    throw std::invalid_argument("unknown color " + name);
 }
 
-std::array<std::uint8_t, kGemColorCount> parse_gems(JsonCursor& cursor) {
-    std::array<std::uint8_t, kGemColorCount> values{};
-    cursor.expect('[');
-    for (std::size_t index = 0; index < values.size(); ++index) {
-        if (index != 0) cursor.expect(',');
-        values[index] = narrow<std::uint8_t>(cursor, cursor.unsigned_integer(), "gem value");
+std::array<std::uint8_t, kGemColorCount> parse_gems(const Json& value) {
+    const Json::Array& items = row(value, kGemColorCount, "gem vector");
+    std::array<std::uint8_t, kGemColorCount> gems{};
+    for (std::size_t index = 0; index < gems.size(); ++index) {
+        gems[index] = static_cast<std::uint8_t>(items[index].as_uint("gem value", 8));
     }
-    cursor.expect(']');
-    return values;
+    return gems;
 }
 
-std::vector<Card> parse_cards(JsonCursor& cursor) {
+// Rows `[id, tier, bonus, prestige, cost]`.
+std::vector<Card> parse_cards(const Json& value) {
     std::vector<Card> cards;
-    cursor.expect('[');
-    if (cursor.consume(']')) return cards;
-    while (true) {
-        cursor.expect('[');
+    for (const Json& entry : value.as_array("cards")) {
+        const Json::Array& fields = row(entry, 5, "card row");
         Card card;
-        card.id = narrow<std::uint16_t>(cursor, cursor.unsigned_integer(), "card id");
-        cursor.expect(',');
-        card.tier = narrow<std::uint8_t>(cursor, cursor.unsigned_integer(), "card tier");
-        cursor.expect(',');
-        card.bonus = parse_color(cursor);
-        cursor.expect(',');
-        card.prestige = narrow<std::uint8_t>(cursor, cursor.unsigned_integer(), "card prestige");
-        cursor.expect(',');
-        card.cost = parse_gems(cursor);
-        cursor.expect(']');
+        card.id = static_cast<std::uint16_t>(fields[0].as_uint("card id", 16));
+        card.tier = static_cast<std::uint8_t>(fields[1].as_uint("card tier", 8));
+        card.bonus = parse_color(fields[2]);
+        card.prestige = static_cast<std::uint8_t>(fields[3].as_uint("card prestige", 8));
+        card.cost = parse_gems(fields[4]);
         cards.push_back(card);
-        if (cursor.consume(']')) return cards;
-        cursor.expect(',');
     }
+    return cards;
 }
 
-std::vector<Noble> parse_nobles(JsonCursor& cursor) {
+// Rows `[id, prestige, requirements]`.
+std::vector<Noble> parse_nobles(const Json& value) {
     std::vector<Noble> nobles;
-    cursor.expect('[');
-    if (cursor.consume(']')) return nobles;
-    while (true) {
-        cursor.expect('[');
+    for (const Json& entry : value.as_array("nobles")) {
+        const Json::Array& fields = row(entry, 3, "noble row");
         Noble noble;
-        noble.id = narrow<std::uint16_t>(cursor, cursor.unsigned_integer(), "noble id");
-        cursor.expect(',');
-        noble.prestige = narrow<std::uint8_t>(cursor, cursor.unsigned_integer(), "noble prestige");
-        cursor.expect(',');
-        noble.requirements = parse_gems(cursor);
-        cursor.expect(']');
+        noble.id = static_cast<std::uint16_t>(fields[0].as_uint("noble id", 16));
+        noble.prestige = static_cast<std::uint8_t>(fields[1].as_uint("noble prestige", 8));
+        noble.requirements = parse_gems(fields[2]);
         nobles.push_back(noble);
-        if (cursor.consume(']')) return nobles;
-        cursor.expect(',');
     }
+    return nobles;
 }
 
-void parse_color_order(JsonCursor& cursor) {
+void check_color_order(const Json& value) {
     constexpr std::array expected{"white", "blue", "green", "red", "black"};
-    cursor.expect('[');
+    const Json::Array& names = row(value, expected.size(), "color_order");
     for (std::size_t index = 0; index < expected.size(); ++index) {
-        if (index != 0) cursor.expect(',');
-        if (cursor.string() != expected[index]) cursor.fail("invalid color order");
+        if (names[index].as_string("color_order entry") != expected[index]) {
+            throw std::invalid_argument("invalid color order");
+        }
     }
-    cursor.expect(']');
 }
 
 std::string_view color_name(const Color color) {
@@ -238,48 +133,24 @@ Catalog Catalog::load(const std::filesystem::path& path) {
     if (!stream) throw std::runtime_error("failed to open catalog: " + path.string());
     const std::string bytes{
         std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-    JsonCursor cursor(bytes);
-    cursor.expect('{');
-
     std::vector<Card> cards;
     std::vector<Noble> nobles;
     std::string contract;
-    bool have_cards = false;
-    bool have_contract = false;
-    bool have_colors = false;
-    bool have_nobles = false;
-    if (!cursor.consume('}')) {
-        while (true) {
-            const std::string key = cursor.string();
-            cursor.expect(':');
-            if (key == "cards" && !have_cards) {
-                cards = parse_cards(cursor);
-                have_cards = true;
-            } else if (key == "catalog_contract" && !have_contract) {
-                contract = cursor.string();
-                // The canonical payload embeds the name unescaped.
-                if (contract.empty() || !std::all_of(contract.begin(), contract.end(), [](const char ch) {
-                        return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.';
-                    })) {
-                    cursor.fail("catalog contract must be nonempty [a-z0-9.-]");
-                }
-                have_contract = true;
-            } else if (key == "color_order" && !have_colors) {
-                parse_color_order(cursor);
-                have_colors = true;
-            } else if (key == "nobles" && !have_nobles) {
-                nobles = parse_nobles(cursor);
-                have_nobles = true;
-            } else {
-                cursor.fail("unknown or duplicate catalog field: " + key);
-            }
-            if (cursor.consume('}')) break;
-            cursor.expect(',');
-        }
+    try {
+        const Json catalog = Json::parse(bytes);
+        catalog.closed({"cards", "catalog_contract", "color_order", "nobles"}, "catalog");
+        cards = parse_cards(catalog.at("cards"));
+        nobles = parse_nobles(catalog.at("nobles"));
+        check_color_order(catalog.at("color_order"));
+        contract = catalog.at("catalog_contract").as_string("catalog_contract");
+    } catch (const std::invalid_argument& error) {
+        throw std::runtime_error(std::string("catalog JSON: ") + error.what());
     }
-    cursor.finish();
-    if (!(have_cards && have_contract && have_colors && have_nobles)) {
-        throw std::runtime_error("catalog is missing a required field");
+    // The canonical payload embeds the name unescaped.
+    if (contract.empty() || !std::all_of(contract.begin(), contract.end(), [](const char ch) {
+            return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.';
+        })) {
+        throw std::runtime_error("catalog contract must be nonempty [a-z0-9.-]");
     }
     if (cards.size() != kCardCount || nobles.size() != kNobleCount) {
         throw std::runtime_error("catalog row count does not match its contract");
@@ -299,7 +170,7 @@ Catalog Catalog::load(const std::filesystem::path& path) {
         result.nobles_[index] = nobles[index];
     }
     result.payload_sha256_ =
-        picosha2::hash256_hex_string(canonical_catalog(contract, result.cards_, result.nobles_));
+        Sha256::hex(Sha256::digest(canonical_catalog(contract, result.cards_, result.nobles_)));
     result.contract_ = std::move(contract);
     return result;
 }

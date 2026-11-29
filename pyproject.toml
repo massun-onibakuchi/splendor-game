@@ -29,7 +29,7 @@ cache-keys = [
   { file = "CMakeLists.txt" }, { file = "cmake/*" },
   { file = "src/**/*.cpp" }, { file = "src/**/*.hpp" }, { file = "include/**/*.hpp" },
   { file = "python/**/*.py" }, { file = "python/**/*.pyx" }, { file = "python/**/*.pxd" },
-  { file = "third_party/picosha2/*" }, { file = "data/**/*.json" },
+  { file = "data/**/*.json" },
   { env = "SPLENDOR_GAME_SEED_NAMESPACE" },
 ]
 

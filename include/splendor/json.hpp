@@ -8,10 +8,12 @@
 #include <variant>
 #include <vector>
 
-// A JSON value for hosts: requests, logs and opaque agent reports. Objects keep their keys'
-// insertion order, so a value dumps as it was built or parsed. Integers stay exact (signed
-// or unsigned 64-bit); other numbers are doubles.
-namespace splendor::play {
+// The one JSON value of the engine and everything built on it: catalogs, host requests,
+// logs and reports, and consumers' configurations. Objects keep their keys' insertion
+// order, so a value dumps as it was built or parsed. Integers stay exact (signed or
+// unsigned 64-bit); other numbers are doubles. Parsing is one pass over the text without
+// per-character allocation; anything but one complete value is rejected.
+namespace splendor {
 
 class Json {
 public:
@@ -80,4 +82,4 @@ private:
 // `value` as a JSON string literal, quotes included.
 void append_quoted(std::string& out, std::string_view value);
 
-}  // namespace splendor::play
+}  // namespace splendor

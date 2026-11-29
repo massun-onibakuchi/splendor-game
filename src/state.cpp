@@ -58,34 +58,13 @@ TierCounts tier_counts(const State& state, const Catalog& catalog) {
 }
 
 unsigned detail::nonempty_decks(const State& state, const Catalog& catalog) {
-    std::array<CardSet, kTierCount> unknown;
     unsigned mask = 0;
-    for (std::size_t t = 0; t < kTierCount; ++t) {
-        unknown[t] = state.unknown_card_ids & catalog.card_ids_for_tier(t + 1);
-        // In an actor's MAIN view, only the other seats can have unnamed cards.
-        // Four consecutive identities prove a physical card for two seats; sixteen
-        // suffice for three or four. This is only a sufficient test; tier IDs in
-        // a custom catalog need not be contiguous.
-        std::uint64_t witness = 0;
-        for (auto w : unknown[t].words()) {
-            w &= w >> 1;
-            w &= w >> 2;
-            if (state.player_count > 2) {
-                w &= w >> 4;
-                w &= w >> 8;
-            }
-            witness |= w;
-        }
-        mask |= static_cast<unsigned>(witness != 0) << t;
-    }
-    static_assert(kReserveSlotsPerPlayer < 4 && (kMaxPlayers - 1) * kReserveSlotsPerPlayer < 16);
-    constexpr unsigned all = (1U << kTierCount) - 1;
-    if (mask == all) return mask;
     std::array<unsigned, kTierCount> hidden{};
     for_each_unknown_reserve(state, [&](std::size_t tier) { ++hidden[tier]; });
-    for (unsigned tiers = all & ~mask; tiers; tiers &= tiers - 1) {
-        const auto t = std::countr_zero(tiers);
-        const bool nonempty = hidden[t] == 0 ? !unknown[t].empty() : unknown[t].size() > hidden[t];
+    for (std::uint8_t t = 0; t < kTierCount; ++t) {
+        const CardSet unknown = state.unknown_card_ids & catalog.card_ids_for_tier(t + 1);
+        // Count only when a concealed identity could account for all remaining cards.
+        const bool nonempty = hidden[t] == 0 ? !unknown.empty() : unknown.size() > hidden[t];
         mask |= static_cast<unsigned>(nonempty) << t;
     }
     return mask;

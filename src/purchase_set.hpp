@@ -58,14 +58,18 @@ public:
         for (std::size_t i = 0; i < kMarketSlotCount; ++i) {
             live |= static_cast<unsigned>(state.market_card_ids[i].has_value()) << i;
         }
+        if (budget.gold() == 0) {
+            market_ = live;
+            collect_without_gold(state, player, catalog, budget);
+            sort_small();
+            return;
+        }
         const auto quote_visible = [&] {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
             if (__builtin_cpu_supports("avx2")) {
-                if (live == (1U << kMarketSlotCount) - 1) {
-                    return budget.gold() ? quote_market<true, true>(state, catalog, budget, minimum_.data())
-                                         : quote_market<true, false>(state, catalog, budget, minimum_.data());
-                }
-                return quote_market<false, true>(state, catalog, budget, minimum_.data());
+                return live == (1U << kMarketSlotCount) - 1
+                    ? quote_market<true>(state, catalog, budget, minimum_.data())
+                    : quote_market<false>(state, catalog, budget, minimum_.data());
             }
 #endif
             unsigned over = 0;
@@ -93,11 +97,9 @@ public:
             live |= 1U << (kMarketSlotCount + slot);
         }
         can_reserve_ = reserved < kReserveSlotsPerPlayer;
-        if (reserved) {
-            for (std::size_t slot = 0; slot < reserve_words.size(); slot += 2) {
-                const std::size_t lane = kMarketSlotCount + slot;
-                unaffordable |= quoter.pair(reserve_words[slot], reserve_words[slot + 1], 0, &minimum_[lane]) << lane;
-            }
+        for (std::size_t slot = 0; slot < reserve_words.size(); slot += 2) {
+            const std::size_t lane = kMarketSlotCount + slot;
+            unaffordable |= quoter.pair(reserve_words[slot], reserve_words[slot + 1], 0, &minimum_[lane]) << lane;
         }
 
         std::size_t count = 0;
@@ -106,7 +108,7 @@ public:
             minimum_[count++] = minimum_[std::countr_zero(lanes)];
         }
         keys_ = std::span<std::uint64_t>(minimum_.data(), count);
-        if (budget.gold() != 0 && count != 0) add_alternatives(budget);
+        if (count != 0) add_alternatives(budget);
         if (keys_.size() <= kLanes) {
             sort_small();
         } else {
@@ -153,10 +155,79 @@ private:
         return catalog.purchase_words_[id];
     }
 
+    using BoardIds = std::array<std::uint8_t, kLanes>;
+    static_assert(kCardCount < 128);
+    static constexpr std::uint8_t kAbsent = 127;
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((target("ssse3"))) static unsigned project(const CardSet& cards, const BoardIds& ids) {
+        // Select each ID's membership byte from the 128-bit set, then its bit.
+        const auto index = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ids.data()));
+        const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cards.words().data()));
+        const auto lookup = _mm_shuffle_epi8(bytes, _mm_and_si128(_mm_srli_epi16(index, 3), _mm_set1_epi8(15)));
+        const auto bits = _mm_shuffle_epi8(_mm_set_epi8(0,0,0,0,0,0,0,0,-128,64,32,16,8,4,2,1),
+                                           _mm_and_si128(index, _mm_set1_epi8(7)));
+        return static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lookup, bits), bits)));
+    }
+#endif
+
+    static unsigned board_mask(const CardSet& cards, const BoardIds& ids) {
+#if defined(__AARCH64EL__) && defined(__ARM_NEON)
+        const auto index = vld1q_u8(ids.data());
+        const auto bytes = vreinterpretq_u8_u64(vld1q_u64(cards.words().data()));
+        const auto selected = vqtbl1q_u8(bytes, vshrq_n_u8(index, 3));
+        const auto bits = vshlq_u8(vdupq_n_u8(1), vreinterpretq_s8_u8(vandq_u8(index, vdupq_n_u8(7))));
+        const auto weights = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
+        const auto hits = vandq_u8(vtstq_u8(selected, bits), weights);
+        return vaddv_u8(vget_low_u8(hits)) | static_cast<unsigned>(vaddv_u8(vget_high_u8(hits))) << 8;
+#else
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if (__builtin_cpu_supports("ssse3")) return project(cards, ids);
+#endif
+        unsigned mask = 0;
+        for (unsigned i = 0; i < ids.size(); ++i) mask |= static_cast<unsigned>(cards.contains(ids[i])) << i;
+        return mask;
+#endif
+    }
+
+    void collect_without_gold(const State& state, const PlayerState& actor, const Catalog& catalog,
+                              const PaymentBudget& budget) {
+        const auto funds = budget.available_bytes();
+        const auto within = [&](unsigned c) -> const CardSet& {
+            return catalog.within_budget_[c][(funds >> (8 * c)) & 255U];
+        };
+        const auto affordable = within(0) & within(1) & within(2) & within(3) & within(4);
+        BoardIds ids;
+        ids.fill(kAbsent);
+        if (market_ == (1U << kMarketSlotCount) - 1) {
+            for (unsigned i = 0; i < kMarketSlotCount; ++i) ids[i] = *state.market_card_ids[i];
+        } else {
+            for (unsigned i = 0; i < kMarketSlotCount; ++i) ids[i] = state.market_card_ids[i].value_or(kAbsent);
+        }
+        unsigned held = 0;
+        for (unsigned i = 0; i < kReserveSlotsPerPlayer; ++i) {
+            const auto& reserve = actor.reserves[i];
+            if (!reserve) continue;
+            ++held;
+            if (!reserve->card_id) throw std::logic_error("the actor's reserve carries no identity");
+            ids[kMarketSlotCount + i] = *reserve->card_id;
+        }
+        can_reserve_ = held < kReserveSlotsPerPlayer;
+        std::size_t n = 0;
+        for (unsigned mask = board_mask(affordable, ids); mask; mask &= mask - 1) {
+            const auto i = static_cast<unsigned>(std::countr_zero(mask));
+            const Card& card = catalog.cards_[ids[i]];
+            const auto pos = i < kMarketSlotCount ? i : market_index(card.tier, i - kMarketSlotCount);
+            minimum_[n++] = (i < kMarketSlotCount ? kVisibleBuy : 0) | (__builtin_bswap64(budget.colored_cost(card)))
+                | (pos << 10) | (static_cast<unsigned>(card.bonus) << 7) | card.id;
+        }
+        keys_ = std::span<std::uint64_t>(minimum_.data(), n);
+    }
+
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     // Four target prices and their minimum payments in independent 64-bit lanes.
     // Dispatch once per board; do not require AVX2 in the installed library.
-    template <bool Full, bool Gold>
+    template <bool Full>
     __attribute__((target("avx2"))) static unsigned quote_market(
         const State& state, const Catalog& catalog, const PaymentBudget& budget, std::uint64_t* keys) {
         static_assert(kMarketSlotCount % 4 == 0);
@@ -173,20 +244,13 @@ private:
             };
             const auto cost = _mm256_set_epi64x(price(i + 3), price(i + 2), price(i + 1), price(i));
             const auto deficit = _mm256_subs_epu8(cost, held);
-            const auto need = _mm256_subs_epu8(cost, bonuses);
-            const auto source = _mm256_or_si256(_mm256_and_si256(cost, identity), visible);
-            __m256i payment;
-            if constexpr (Gold) {
-                const auto paid = _mm256_sad_epu8(deficit, _mm256_setzero_si256());
-                payment = _mm256_or_si256(_mm256_subs_epu8(need, deficit), _mm256_slli_epi64(paid, 16));
-                const auto over_budget = _mm256_cmpgt_epi64(paid, gold);
-                over |= static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(over_budget))) << i;
-            } else {
-                payment = need;
-                const auto affordable = _mm256_cmpeq_epi64(deficit, _mm256_setzero_si256());
-                over |= (static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(affordable))) ^ 15U) << i;
-            }
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(keys + i), _mm256_or_si256(payment, source));
+            const auto colored = _mm256_subs_epu8(_mm256_subs_epu8(cost, bonuses), deficit);
+            const auto paid = _mm256_sad_epu8(deficit, _mm256_setzero_si256());
+            const auto key = _mm256_or_si256(_mm256_or_si256(colored, _mm256_slli_epi64(paid, 16)),
+                                             _mm256_or_si256(_mm256_and_si256(cost, identity), visible));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(keys + i), key);
+            over |= static_cast<unsigned>(_mm256_movemask_pd(
+                _mm256_castsi256_pd(_mm256_cmpgt_epi64(paid, gold)))) << i;
         }
         return over;
     }
@@ -362,6 +426,12 @@ private:
     void sort_small() {
         const std::size_t count = keys_.size();
         if (count <= 1) return;
+        if (count == 2) {
+            const auto a = minimum_[0], b = minimum_[1];
+            minimum_[0] = std::min(a, b);
+            minimum_[1] = std::max(a, b);
+            return;
+        }
         const std::size_t width = count <= 4 ? 4 : count <= 8 ? 8 : kLanes;
         std::fill(minimum_.begin() + count, minimum_.begin() + width, ~std::uint64_t{0});
         if (width == 4) {

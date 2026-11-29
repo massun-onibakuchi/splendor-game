@@ -54,6 +54,10 @@ public:
           available_(gem_lanes::add(bonuses_, gem_lanes::load(player.tokens.data()))),
           gold_(player.tokens[kGemColorCount]) {}
 
+    std::uint64_t colored_cost(const Card& card) const {
+        return gem_lanes::bytes(gem_lanes::shortfall(gem_lanes::load(card.cost.data()), bonuses_));
+    }
+
     std::uint64_t minimum(const Card& card) const {
         const auto cost = gem_lanes::load(card.cost.data());
         const auto deficits = gem_lanes::shortfall(cost, available_);

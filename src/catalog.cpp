@@ -167,6 +167,11 @@ Catalog Catalog::load(const std::filesystem::path& path) {
         }
         result.cards_[index] = card;
         result.purchase_words_[index] = detail::PurchaseSet::catalog_word(card);
+        for (unsigned color = 0; color < kGemColorCount; ++color) {
+            for (unsigned held = card.cost[color]; held <= Catalog::kMaxBudget; ++held) {
+                result.within_budget_[color][held].insert(card.id);
+            }
+        }
         result.tiers_[card.tier - 1].insert(card.id);
     }
     for (std::size_t index = 0; index < nobles.size(); ++index) {

@@ -7,7 +7,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <stdexcept>
 
 // The take family of a MAIN decision as a selection of a static, key-ordered universe.
@@ -39,13 +38,9 @@ inline constexpr std::uint64_t kLaneLows = 0x7f * kLaneOnes;
 inline constexpr std::uint64_t kGemLanes = (std::uint64_t{1} << (8 * kGemColorCount)) - 1;
 static_assert(kTokenColorCount <= 8);
 
-// Copy only the six bytes owned by the array.
+// The loads never read beyond the six counts.
 inline std::uint64_t color_lanes(const std::array<std::uint8_t, kTokenColorCount>& counts) noexcept {
     std::uint64_t lanes = 0;
-    if constexpr (std::endian::native == std::endian::little) {
-        std::memcpy(&lanes, counts.data(), counts.size());
-        return lanes;
-    }
     for (std::size_t color = 0; color < kTokenColorCount; ++color) {
         lanes |= std::uint64_t{counts[color]} << (8 * color);
     }

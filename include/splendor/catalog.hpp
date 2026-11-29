@@ -73,6 +73,9 @@ private:
     // Each card's cost and identity in purchase-key layout, so a decision quotes every
     // target from one word apiece (src/purchase_set.hpp).
     std::array<std::uint64_t, kCardCount> purchase_words_{};
+    // Intersect these five sets to find cards affordable without wildcards.
+    static constexpr unsigned kMaxBudget = kCardCount + gem_supply(kMaxPlayers);
+    std::array<std::array<CardSet, kMaxBudget + 1>, kGemColorCount> within_budget_{};
     unsigned minimum_noble_bonuses_{};
     std::string contract_;
     std::string payload_sha256_;

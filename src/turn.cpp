@@ -126,7 +126,9 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     constexpr unsigned full = (1U << (kMarketSlotCount + kTierCount)) - 1;
     const auto reserve_mask = (market << kTierCount) | decks;
     const bool full_offer = reserve_mask == full;
-    const std::size_t prefix = buys.size() + (full_offer ? kTierCount + kMarketSlotCount : std::popcount(reserve_mask));
+    const std::size_t reserve_count = !reserve_mask ? 0 : full_offer ? kTierCount + kMarketSlotCount
+                                                                   : std::popcount(reserve_mask);
+    const std::size_t prefix = buys.size() + reserve_count;
     const std::size_t count = prefix + takes.size();
     const EligibleNobles eligible(state, catalog, budget);
     choices.clear();

@@ -53,16 +53,15 @@ public:
     // Throws when the actor's own reserve carries no identity.
     PurchaseSet(const State& state, const Catalog& catalog, const PaymentBudget& budget) {
         const PlayerState& player = state.players[state.current_player];
+        if (budget.gold() == 0) {
+            collect_without_gold(state, player, catalog, budget);
+            sort_small();
+            return;
+        }
         const Quoter quoter(budget);
         unsigned live = 0;
         for (std::size_t i = 0; i < kMarketSlotCount; ++i) {
             live |= static_cast<unsigned>(state.market_card_ids[i].has_value()) << i;
-        }
-        if (budget.gold() == 0) {
-            market_ = live;
-            collect_without_gold(state, player, catalog, budget);
-            sort_small();
-            return;
         }
         const auto quote_visible = [&] {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
@@ -122,7 +121,7 @@ public:
     // Every purchase in ascending key order. A hand offering voluntary gold may keep its
     // keys in this thread's spill buffer, valid until its next `PurchaseSet`.
     std::span<const std::uint64_t> keys() const noexcept { return keys_; }
-    // The occupied market slots, bit `i` for tier-major position `i`.
+    // Occupied market slots (tier-major), queried only when can_reserve().
     unsigned market_mask() const noexcept { return market_; }
     // Whether the actor holds fewer reserves than the limit.
     bool can_reserve() const noexcept { return can_reserve_; }
@@ -216,11 +215,7 @@ private:
         const auto affordable = within(0) & within(1) & within(2) & within(3) & within(4);
         BoardIds ids;
         ids.fill(kAbsent);
-        if (market_ == (1U << kMarketSlotCount) - 1) {
-            for (unsigned i = 0; i < kMarketSlotCount; ++i) ids[i] = *state.market_card_ids[i];
-        } else {
-            for (unsigned i = 0; i < kMarketSlotCount; ++i) ids[i] = state.market_card_ids[i].value_or(kAbsent);
-        }
+        for (unsigned i = 0; i < kMarketSlotCount; ++i) ids[i] = state.market_card_ids[i].value_or(kAbsent);
         unsigned held = 0;
         for (unsigned i = 0; i < kReserveSlotsPerPlayer; ++i) {
             const auto& reserve = actor.reserves[i];
@@ -230,6 +225,17 @@ private:
             ids[kMarketSlotCount + i] = *reserve->card_id;
         }
         can_reserve_ = held < kReserveSlotsPerPlayer;
+        // Only reservations need occupancy; unaffordable and absent IDs are
+        // already excluded by the membership projection.
+        if (can_reserve_) {
+#if defined(__x86_64__) && defined(__SSE2__)
+            const auto packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ids.data()));
+            const unsigned absent = _mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_set1_epi8(kAbsent)));
+            market_ = ~absent & ((1U << kMarketSlotCount) - 1);
+#else
+            for (unsigned i = 0; i < kMarketSlotCount; ++i) market_ |= static_cast<unsigned>(ids[i] != kAbsent) << i;
+#endif
+        }
         std::size_t n = 0;
         const auto bonuses = __builtin_bswap64(budget.bonus_bytes());
         const unsigned mask = board_mask(affordable, ids);
@@ -405,40 +411,39 @@ private:
         keys_ = extra ? std::span<std::uint64_t>(*extra) : std::span<std::uint64_t>(minimum_.data(), used);
     }
 
-    // Batcher's odd-even merge sort of `n` (a power of two) keys as compare-exchange pairs.
-    template <std::size_t n>
-    static constexpr auto merge_network() {
-        constexpr std::size_t comparators = [] {
-            std::size_t total = 0;
-            for (std::size_t p = 1; p < n; p *= 2) {
-                for (std::size_t k = p; k >= 1; k /= 2) {
-                    for (std::size_t j = k % p; j + k < n; j += 2 * k) {
-                        for (std::size_t i = 0; i < k && i + j + k < n; ++i) {
-                            total += (i + j) / (2 * p) == (i + j + k) / (2 * p);
-                        }
-                    }
-                }
-            }
-            return total;
-        }();
-        std::array<std::pair<std::uint8_t, std::uint8_t>, comparators> pairs{};
-        std::size_t next = 0;
+    // Batcher's odd-even merge network. A missing high lane is +infinity;
+    // its comparison can be omitted, since every comparator moves the maximum up.
+    template <std::size_t n, typename Emit>
+    static constexpr void comparators(Emit emit) {
         for (std::size_t p = 1; p < n; p *= 2) {
             for (std::size_t k = p; k >= 1; k /= 2) {
                 for (std::size_t j = k % p; j + k < n; j += 2 * k) {
                     for (std::size_t i = 0; i < k && i + j + k < n; ++i) {
                         if ((i + j) / (2 * p) == (i + j + k) / (2 * p)) {
-                            pairs[next++] = {static_cast<std::uint8_t>(i + j), static_cast<std::uint8_t>(i + j + k)};
+                            emit(i + j, i + j + k);
                         }
                     }
                 }
             }
         }
+    }
+
+    template <std::size_t n>
+    static constexpr auto merge_network() {
+        constexpr auto count = [] {
+            unsigned result = 0;
+            comparators<n>([&](auto, auto) { ++result; });
+            return result;
+        }();
+        std::array<std::pair<std::uint8_t, std::uint8_t>, count> pairs{};
+        unsigned next = 0;
+        comparators<n>([&](auto low, auto high) {
+            pairs[next++] = {static_cast<std::uint8_t>(low), static_cast<std::uint8_t>(high)};
+        });
         return pairs;
     }
 
-    // Sorts `n` keys, padded with the largest word, with a branch-free network: keys are
-    // distinct and their order unpredictable, so compare-exchanges beat insertion.
+    // Unroll the comparators so intermediate keys can stay in registers.
     template <std::size_t n>
     static void sort_network(std::uint64_t* keys) {
         static constexpr auto kPairs = merge_network<n>();
@@ -455,25 +460,20 @@ private:
         std::copy_n(lanes.begin(), n, keys);
     }
 
-    // The keys lie in `minimum_`; the lanes past them up to the network's width take
-    // the padding.
     void sort_small() {
-        const std::size_t count = keys_.size();
-        if (count <= 1) return;
-        if (count == 2) {
-            const auto a = minimum_[0], b = minimum_[1];
-            minimum_[0] = std::min(a, b);
-            minimum_[1] = std::max(a, b);
-            return;
-        }
-        const std::size_t width = count <= 4 ? 4 : count <= 8 ? 8 : kLanes;
-        std::fill(minimum_.begin() + count, minimum_.begin() + width, ~std::uint64_t{0});
-        if (width == 4) {
-            sort_network<4>(minimum_.data());
-        } else if (width == 8) {
-            sort_network<8>(minimum_.data());
-        } else {
-            sort_network<kLanes>(minimum_.data());
+        auto* data = minimum_.data();
+        switch (keys_.size()) {
+            case 0: case 1: return;
+            case 2: return sort_network<2>(data);
+            case 3: return sort_network<3>(data);
+            case 4: return sort_network<4>(data);
+            case 5: return sort_network<5>(data);
+            case 6: return sort_network<6>(data);
+            case 7: return sort_network<7>(data);
+            case 8: return sort_network<8>(data);
+            default:
+                std::fill(minimum_.begin() + keys_.size(), minimum_.end(), ~std::uint64_t{0});
+                return sort_network<kLanes>(data);
         }
     }
 

@@ -1,17 +1,10 @@
 #pragma once
 
+#include "splendor/detail/gem_lanes.hpp"
 #include "splendor/state.hpp"
 
-#include <algorithm>
 #include <array>
-#include <cstring>
 #include <vector>
-
-#if defined(__SSE2__) && defined(__x86_64__)
-#include <emmintrin.h>
-#elif defined(__AARCH64EL__) && defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 namespace splendor::detail {
 
@@ -20,99 +13,79 @@ namespace splendor::detail {
 // substitution vector describes exactly one payment.
 using Payment = std::array<std::uint8_t, kTokenColorCount>;
 
-template <typename Emit>
-void visit_substitutions(Payment& payment, std::size_t color, const int spare, const Emit& emit) {
-    constexpr auto gold = static_cast<std::size_t>(Color::Gold);
-    while (color < kGemColorCount && payment[color] == 0) ++color;
-    if (spare == 0 || color == kGemColorCount) {
-        emit(payment);
-        return;
+static_assert(kTokenColorCount == 6 && kGemColorCount == 5);
+constexpr std::uint64_t kGoldUnit = std::uint64_t{1} << 40;
+
+inline Payment unpack_payment(const std::uint64_t bytes) {
+    Payment payment;
+    for (std::size_t i = 0; i < payment.size(); ++i) {
+        payment[i] = static_cast<std::uint8_t>(bytes >> (8 * i));
     }
-    const auto full = payment[color];
-    const auto mandatory = payment[gold];
-    // Ascending coloured payment order, as in the serialized key.
-    for (int replace = std::min<int>(full, spare); replace >= 0; --replace) {
-        payment[color] = static_cast<std::uint8_t>(full - replace);
-        payment[gold] = static_cast<std::uint8_t>(mandatory + replace);
-        visit_substitutions(payment, color + 1, spare - replace, emit);
+    return payment;
+}
+
+// One byte per count, white in the low byte. Each edge replaces one coloured
+// token with gold; restrict further replacements to this or a later colour so
+// every node is a distinct legal payment. Children before parent gives the
+// ascending coloured-payment order needed by callers.
+template <typename Emit>
+void visit_substitutions(std::uint64_t payment, std::uint64_t colors, int spare, const Emit& emit) {
+    while (colors) {
+        const auto flag = colors & -colors;  // high bit of the earliest remaining colour
+        const auto unit = flag >> 7;
+        const auto next = payment - unit + kGoldUnit;
+        const auto later = colors & (colors - 1);
+        if (spare > 1) visit_substitutions(next, (next & (255 * unit)) ? colors : later, spare - 1, emit);
+        emit(next);
+        colors = later;
     }
 }
 
-// One actor budget for all market and reserved cards. Unsigned saturating
-// differences compute five independent shortfalls without a branch per colour.
+// Minimum gold first establishes affordability. Its five coloured counts and
+// gold sum use separate lanes; even the sum for an unaffordable custom card fits.
 class PaymentBudget {
 public:
-    explicit PaymentBudget(const PlayerState& player) : gold_(player.tokens[kGemColorCount]) {
-#if defined(__SSE2__) && defined(__x86_64__)
-        bonuses_ = _mm_cvtsi64_si128(gem_bytes(player.bonuses.data()));
-        available_ = _mm_adds_epu8(bonuses_, _mm_cvtsi64_si128(gem_bytes(player.tokens.data())));
-#elif defined(__AARCH64EL__) && defined(__ARM_NEON)
-        bonuses_ = vcreate_u8(gem_bytes(player.bonuses.data()));
-        available_ = vqadd_u8(bonuses_, vcreate_u8(gem_bytes(player.tokens.data())));
-#else
-        bonuses_ = player.bonuses;
-        for (std::size_t i = 0; i < kGemColorCount; ++i) available_[i] = bonuses_[i] + player.tokens[i];
-#endif
+    explicit PaymentBudget(const PlayerState& player)
+        : bonuses_(gem_lanes::load(player.bonuses.data())),
+          available_(gem_lanes::add(bonuses_, gem_lanes::load(player.tokens.data()))),
+          gold_(player.tokens[kGemColorCount]) {}
+
+    std::uint64_t minimum(const Card& card) const {
+        const auto cost = gem_lanes::load(card.cost.data());
+        const auto deficits = gem_lanes::shortfall(cost, available_);
+        const auto need = gem_lanes::shortfall(cost, bonuses_);
+        const auto colored = gem_lanes::shortfall(need, deficits);
+        return gem_lanes::bytes(colored) | (static_cast<std::uint64_t>(gem_lanes::sum(deficits)) * kGoldUnit);
     }
 
+    bool affordable(std::uint64_t minimum) const { return minimum / kGoldUnit <= gold_; }
+
     template <typename Emit>
-    void payments(const Card& card, const Emit& emit) const {
-        Payment payment{};
-#if defined(__SSE2__) && defined(__x86_64__)
-        const auto cost = _mm_cvtsi64_si128(gem_bytes(card.cost.data()));
-        const auto deficits = _mm_subs_epu8(cost, available_);
-        const int gold = _mm_cvtsi128_si32(_mm_sad_epu8(deficits, _mm_setzero_si128()));
-        if (gold > gold_) return;
-        const auto colored = _mm_sub_epi8(_mm_subs_epu8(cost, bonuses_), deficits);
-        const auto word = _mm_cvtsi128_si64(colored);
-        std::memcpy(payment.data(), &word, kGemColorCount);
-#elif defined(__AARCH64EL__) && defined(__ARM_NEON)
-        const auto cost = vcreate_u8(gem_bytes(card.cost.data()));
-        const auto deficits = vqsub_u8(cost, available_);
-        const int gold = vaddlv_u8(deficits);
-        if (gold > gold_) return;
-        const auto colored = vsub_u8(vqsub_u8(cost, bonuses_), deficits);
-        const auto word = vget_lane_u64(vreinterpret_u64_u8(colored), 0);
-        std::memcpy(payment.data(), &word, kGemColorCount);
-#else
-        int gold = 0;
-        for (std::size_t i = 0; i < kGemColorCount; ++i) {
-            const int deficit = std::max(0, static_cast<int>(card.cost[i]) - available_[i]);
-            gold += deficit;
-            payment[i] = static_cast<std::uint8_t>(
-                std::max(0, static_cast<int>(card.cost[i]) - bonuses_[i]) - deficit);
-        }
-        if (gold > gold_) return;
-#endif
-        payment[kGemColorCount] = static_cast<std::uint8_t>(gold);
-        if (gold == gold_) emit(payment);
-        else visit_substitutions(payment, 0, gold_ - gold, emit);
+    void alternatives(std::uint64_t minimum, const Emit& emit) const {
+        const int spare = gold_ - static_cast<int>(minimum / kGoldUnit);
+        if (spare <= 0) return;
+        // Counts are at most seven, so there is no carry across byte lanes.
+        const auto colors = (minimum + 0x7f7f7f7f7fULL) & 0x8080808080ULL;
+        visit_substitutions(minimum, colors, spare, emit);
+    }
+
+    std::uint64_t missing_bonuses(const Noble& noble) const {
+        return gem_lanes::bytes(gem_lanes::shortfall(gem_lanes::load(noble.requirements.data()), bonuses_));
     }
 
 private:
-#if (defined(__SSE2__) && defined(__x86_64__)) || (defined(__AARCH64EL__) && defined(__ARM_NEON))
-    // Load only the five bytes owned by the array, never padding or the next card.
-    static std::uint64_t gem_bytes(const std::uint8_t* data) {
-        static_assert(kGemColorCount == 5);
-        std::uint32_t first;
-        std::memcpy(&first, data, sizeof(first));
-        return first | (static_cast<std::uint64_t>(data[4]) << 32);
-    }
-#endif
-#if defined(__SSE2__) && defined(__x86_64__)
-    __m128i bonuses_, available_;
-#elif defined(__AARCH64EL__) && defined(__ARM_NEON)
-    uint8x8_t bonuses_, available_;
-#else
-    std::array<std::uint8_t, kGemColorCount> bonuses_;
-    std::array<int, kGemColorCount> available_;
-#endif
-    int gold_;
+    gem_lanes::Counts bonuses_, available_;
+    unsigned gold_;
 };
 
 inline void payment_variants(const PlayerState& player, const Card& card, std::vector<Payment>& out) {
     out.clear();
-    PaymentBudget(player).payments(card, [&](const Payment& payment) { out.push_back(payment); });
+    const PaymentBudget budget(player);
+    const auto minimum = budget.minimum(card);
+    if (!budget.affordable(minimum)) return;
+    const auto emit = [&](std::uint64_t bytes) { out.push_back(unpack_payment(bytes)); };
+    budget.alternatives(minimum, emit);
+    emit(minimum);
 }
 
 }  // namespace splendor::detail

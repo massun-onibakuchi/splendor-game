@@ -61,9 +61,11 @@ public:
         const auto quote_visible = [&] {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
             if (__builtin_cpu_supports("avx2")) {
-                return live == (1U << kMarketSlotCount) - 1
-                    ? quote_market<true>(state, catalog, budget, minimum_.data())
-                    : quote_market<false>(state, catalog, budget, minimum_.data());
+                if (live == (1U << kMarketSlotCount) - 1) {
+                    return budget.gold() ? quote_market<true, true>(state, catalog, budget, minimum_.data())
+                                         : quote_market<true, false>(state, catalog, budget, minimum_.data());
+                }
+                return quote_market<false, true>(state, catalog, budget, minimum_.data());
             }
 #endif
             unsigned over = 0;
@@ -91,9 +93,11 @@ public:
             live |= 1U << (kMarketSlotCount + slot);
         }
         can_reserve_ = reserved < kReserveSlotsPerPlayer;
-        for (std::size_t slot = 0; slot < reserve_words.size(); slot += 2) {
-            const std::size_t lane = kMarketSlotCount + slot;
-            unaffordable |= quoter.pair(reserve_words[slot], reserve_words[slot + 1], 0, &minimum_[lane]) << lane;
+        if (reserved) {
+            for (std::size_t slot = 0; slot < reserve_words.size(); slot += 2) {
+                const std::size_t lane = kMarketSlotCount + slot;
+                unaffordable |= quoter.pair(reserve_words[slot], reserve_words[slot + 1], 0, &minimum_[lane]) << lane;
+            }
         }
 
         std::size_t count = 0;
@@ -152,7 +156,7 @@ private:
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     // Four target prices and their minimum payments in independent 64-bit lanes.
     // Dispatch once per board; do not require AVX2 in the installed library.
-    template <bool Full>
+    template <bool Full, bool Gold>
     __attribute__((target("avx2"))) static unsigned quote_market(
         const State& state, const Catalog& catalog, const PaymentBudget& budget, std::uint64_t* keys) {
         static_assert(kMarketSlotCount % 4 == 0);
@@ -169,13 +173,20 @@ private:
             };
             const auto cost = _mm256_set_epi64x(price(i + 3), price(i + 2), price(i + 1), price(i));
             const auto deficit = _mm256_subs_epu8(cost, held);
-            const auto colored = _mm256_subs_epu8(_mm256_subs_epu8(cost, bonuses), deficit);
-            const auto paid = _mm256_sad_epu8(deficit, _mm256_setzero_si256());
-            const auto key = _mm256_or_si256(_mm256_or_si256(colored, _mm256_slli_epi64(paid, 16)),
-                                             _mm256_or_si256(_mm256_and_si256(cost, identity), visible));
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(keys + i), key);
-            over |= static_cast<unsigned>(_mm256_movemask_pd(
-                _mm256_castsi256_pd(_mm256_cmpgt_epi64(paid, gold)))) << i;
+            const auto need = _mm256_subs_epu8(cost, bonuses);
+            const auto source = _mm256_or_si256(_mm256_and_si256(cost, identity), visible);
+            __m256i payment;
+            if constexpr (Gold) {
+                const auto paid = _mm256_sad_epu8(deficit, _mm256_setzero_si256());
+                payment = _mm256_or_si256(_mm256_subs_epu8(need, deficit), _mm256_slli_epi64(paid, 16));
+                const auto over_budget = _mm256_cmpgt_epi64(paid, gold);
+                over |= static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(over_budget))) << i;
+            } else {
+                payment = need;
+                const auto affordable = _mm256_cmpeq_epi64(deficit, _mm256_setzero_si256());
+                over |= (static_cast<unsigned>(_mm256_movemask_pd(_mm256_castsi256_pd(affordable))) ^ 15U) << i;
+            }
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(keys + i), _mm256_or_si256(payment, source));
         }
         return over;
     }

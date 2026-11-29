@@ -487,6 +487,12 @@ void legal_choices(
     const Decision& decision,
     const Catalog& catalog,
     std::vector<TurnChoice>& choices) {
+#if defined(__x86_64__) || defined(__aarch64__)
+    // Separate cache lines from the phase field; overlap an unfamiliar search
+    // node's market and seat loads with dispatch, not another node's generation.
+    __builtin_prefetch(decision.state.market_card_ids.data());
+    __builtin_prefetch(decision.state.players.data());
+#endif
     switch (decision.phase) {
         case DecisionPhase::Main:
             main_choices(decision.state, catalog, choices);

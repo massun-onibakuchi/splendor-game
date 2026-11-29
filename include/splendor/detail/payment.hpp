@@ -3,9 +3,9 @@
 #include "splendor/detail/gem_lanes.hpp"
 #include "splendor/state.hpp"
 
+#include <array>
 #include <bit>
 #include <cstring>
-#include <array>
 #include <vector>
 
 namespace splendor::detail {

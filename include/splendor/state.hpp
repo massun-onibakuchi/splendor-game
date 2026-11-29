@@ -18,8 +18,11 @@ namespace splendor {
 // known to its owner alone; it becomes public only by being purchased.
 struct Reserve {
     std::uint8_t tier{};
-    std::optional<std::uint16_t> card_id;
     bool concealed{};
+    std::optional<std::uint16_t> card_id;
+    constexpr Reserve() = default;
+    constexpr Reserve(std::uint8_t tier, std::optional<std::uint16_t> card, bool hidden)
+        : tier(tier), concealed(hidden), card_id(card) {}
     bool operator==(const Reserve&) const = default;
 };
 
@@ -43,17 +46,17 @@ struct PlayerState {
 // entries of `players` are empty, as are the visible-noble slots past
 // `visible_noble_count(player_count)`.
 struct State {
+    std::array<PlayerState, kMaxPlayers> players{};
+    std::array<std::optional<std::uint16_t>, kMarketSlotCount> market_card_ids{};
+    CardSet unknown_card_ids;
+    std::array<std::optional<std::uint16_t>, kMaxVisibleNobles> noble_ids{};
+    std::array<std::uint8_t, kTokenColorCount> bank_tokens{};
     std::uint8_t player_count{};
     std::uint8_t current_player{};
     std::uint8_t starting_player{};
     std::uint32_t game_ply{};
     bool endgame_triggered{};
     std::optional<std::uint8_t> endgame_trigger_player;
-    std::array<PlayerState, kMaxPlayers> players{};
-    std::array<std::uint8_t, kTokenColorCount> bank_tokens{};
-    std::array<std::optional<std::uint16_t>, kMarketSlotCount> market_card_ids{};
-    CardSet unknown_card_ids;
-    std::array<std::optional<std::uint16_t>, kMaxVisibleNobles> noble_ids{};
     bool operator==(const State&) const = default;
 };
 

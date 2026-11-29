@@ -159,10 +159,8 @@ private:
     static constexpr std::uint8_t kAbsent = 127;
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    __attribute__((target("ssse3"))) static unsigned project(const CardSet& cards, const BoardIds& ids) {
+    __attribute__((target("ssse3"))) static unsigned project(__m128i bytes, __m128i index) {
         // Select each ID's membership byte from the 128-bit set, then its bit.
-        const auto index = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ids.data()));
-        const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(cards.words().data()));
         const auto lookup = _mm_shuffle_epi8(bytes, _mm_and_si128(_mm_srli_epi16(index, 3), _mm_set1_epi8(15)));
         const auto bits = _mm_shuffle_epi8(_mm_set_epi8(0,0,0,0,0,0,0,0,-128,64,32,16,8,4,2,1),
                                            _mm_and_si128(index, _mm_set1_epi8(7)));
@@ -181,7 +179,10 @@ private:
         return vaddv_u8(vget_low_u8(hits)) | static_cast<unsigned>(vaddv_u8(vget_high_u8(hits))) << 8;
 #else
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-        if (__builtin_cpu_supports("ssse3")) return project(cards, ids);
+        if (__builtin_cpu_supports("ssse3")) {
+            return project(_mm_loadu_si128(reinterpret_cast<const __m128i*>(cards.words().data())),
+                           _mm_loadu_si128(reinterpret_cast<const __m128i*>(ids.data())));
+        }
 #endif
         unsigned mask = 0;
         for (unsigned i = 0; i < ids.size(); ++i) mask |= static_cast<unsigned>(cards.contains(ids[i])) << i;

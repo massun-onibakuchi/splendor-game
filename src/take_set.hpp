@@ -7,7 +7,14 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
+
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <emmintrin.h>
+#elif defined(__AARCH64EL__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 // The take family of a MAIN decision as a selection of a static, key-ordered universe.
 //
@@ -40,6 +47,13 @@ static_assert(kTokenColorCount <= 8);
 
 // The loads never read beyond the six counts.
 inline std::uint64_t color_lanes(const std::array<std::uint8_t, kTokenColorCount>& counts) noexcept {
+    if constexpr (std::endian::native == std::endian::little && kTokenColorCount == 6) {
+        std::uint32_t low;
+        std::uint16_t high;
+        std::memcpy(&low, counts.data(), sizeof(low));
+        std::memcpy(&high, counts.data() + sizeof(low), sizeof(high));
+        return low | (std::uint64_t{high} << 32);
+    }
     std::uint64_t lanes = 0;
     for (std::size_t color = 0; color < kTokenColorCount; ++color) {
         lanes |= std::uint64_t{counts[color]} << (8 * color);
@@ -58,29 +72,25 @@ constexpr unsigned lane_mask(const std::uint64_t highs) noexcept {
     return static_cast<unsigned>(((highs >> 7) * 0x0102040810204080ULL) >> 56);
 }
 
-// The set bits of the first `Words` words. Baseline x86 has no population-count
-// instruction, and GCC calls libgcc once per `std::popcount`; there the words' byte-lane
-// counts are summed first and folded once. Every other target counts each word directly.
-template <std::size_t Words, std::size_t Size>
-constexpr std::size_t count_bits(const std::array<std::uint64_t, Size>& bits) noexcept {
-    static_assert(Words <= Size && Words * 8 <= 0xff);
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(__POPCNT__)
-    // At most eight per byte lane per word, so the sum of `Words` words fits each lane.
-    std::uint64_t lanes = 0;
-    for (std::size_t word = 0; word < Words; ++word) {
-        std::uint64_t x = bits[word];
-        x -= (x >> 1) & 0x5555555555555555ULL;
-        x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
-        lanes += (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
-    }
-    // Pairs of byte lanes into 16-bit lanes, whose total fits the top one.
-    const std::uint64_t pairs = (lanes & 0x00ff00ff00ff00ffULL) + ((lanes >> 8) & 0x00ff00ff00ff00ffULL);
-    return static_cast<std::size_t>((pairs * 0x0001000100010001ULL) >> 48);
-#else
+// Count a selected universe, at most five words. Baseline x86 binaries also
+// serve older CPUs: select the hardware instruction only when available.
+#if defined(__x86_64__) && !defined(__POPCNT__) && (defined(__GNUC__) || defined(__clang__))
+template <std::size_t Words>
+__attribute__((target("popcnt"))) std::size_t hardware_count(const std::uint64_t* bits) noexcept {
     std::size_t count = 0;
-    for (std::size_t word = 0; word < Words; ++word) count += static_cast<std::size_t>(std::popcount(bits[word]));
+    for (std::size_t w = 0; w < Words; ++w) count += __builtin_popcountll(bits[w]);
     return count;
+}
 #endif
+template <std::size_t Words, std::size_t Size>
+std::size_t count_bits(const std::array<std::uint64_t, Size>& bits) noexcept {
+    static_assert(Words <= Size);
+#if defined(__x86_64__) && !defined(__POPCNT__) && (defined(__GNUC__) || defined(__clang__))
+    if (__builtin_cpu_supports("popcnt")) return hardware_count<Words>(bits.data());
+#endif
+    std::size_t count = 0;
+    for (std::size_t w = 0; w < Words; ++w) count += std::popcount(bits[w]);
+    return count;
 }
 
 // Visits, in ascending choice-key order, every net delta a hand of `held` (7-10) tokens
@@ -340,15 +350,27 @@ class TakeSet {
 public:
     explicit TakeSet(const State& state) {
         using namespace take_set;
-        const std::uint64_t bank = color_lanes(state.bank_tokens) & kGemLanes;
+        const auto bank = color_lanes(state.bank_tokens) & kGemLanes;
+        const auto& hand = state.players[state.current_player].tokens;
+        const auto tokens = color_lanes(hand);
+#if defined(__x86_64__) && defined(__SSE2__)
+        const auto piles = _mm_cvtsi64_si128(bank);
+        const auto zero = _mm_setzero_si128();
+        const unsigned available = ~_mm_movemask_epi8(_mm_cmpeq_epi8(piles, zero)) & 31U;
+        const auto four = _mm_set1_epi8(4);
+        const unsigned plenty = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(piles, four), four)) & 31U;
+        const auto held = _mm_cvtsi128_si32(_mm_sad_epu8(_mm_cvtsi64_si128(tokens), zero));
+#else
         const unsigned available = lane_mask(lanes_at_least(bank, 1));
         const unsigned plenty = lane_mask(lanes_at_least(bank, 4));
-        const std::uint64_t tokens = color_lanes(state.players[state.current_player].tokens);
-        // With no colour above the limit, the lane sum fits the top lane.
-        const auto held = static_cast<int>((tokens * kLaneOnes) >> 56);
-        if (lanes_at_least(tokens, kHoldLimit + 1) != 0 || held > kHoldLimit) {
-            throw std::logic_error("a MAIN actor holds more than ten tokens");
-        }
+#if defined(__AARCH64EL__) && defined(__ARM_NEON)
+        const auto held = vaddlv_u8(vcreate_u8(tokens));
+#else
+        int held = 0;
+        for (auto n : hand) held += n;
+#endif
+#endif
+        if (held > kHoldLimit) throw std::logic_error("a MAIN actor holds more than ten tokens");
         switch (held) {
             case kHoldLimit: select<kHoldLimit>(tokens, available, plenty); return;
             case kHoldLimit - 1: select<kHoldLimit - 1>(tokens, available, plenty); return;

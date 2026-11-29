@@ -111,6 +111,27 @@ constexpr auto kFullReservations = [] {
     return offers;
 }();
 
+// A purchase's family, seat and source coordinates depend only on its position.
+// Copy that part of the row once, then fill the board-dependent fields.
+constexpr auto kPurchaseSources = [] {
+    std::array<std::array<TurnChoice, kMarketSlotCount>, kMaxPlayers + 1> sources{};
+    for (unsigned owner = 0; owner < sources.size(); ++owner) {
+        for (unsigned pos = 0; pos < kMarketSlotCount; ++pos) {
+            auto& primary = sources[owner][pos].primary;
+            primary.source_tier.emplace(pos / kMarketSlotsPerTier + 1);
+            if (owner == kMaxPlayers) {
+                primary.family = PrimaryFamily::BuyVisible;
+                primary.source_slot.emplace(pos % kMarketSlotsPerTier);
+            } else {
+                primary.family = PrimaryFamily::BuyReserved;
+                primary.reserve_owner.emplace(owner);
+                primary.reserve_slot.emplace(pos % kMarketSlotsPerTier);
+            }
+        }
+    }
+    return sources;
+}();
+
 void main_choices(const State& state, const Catalog& catalog, std::vector<TurnChoice>& choices) {
     const PlayerState& player = state.players[state.current_player];
     const detail::PaymentBudget budget(player);
@@ -139,36 +160,19 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         return;
     }
     choices.reserve(count);
-    choices.resize(full_offer ? buys.size() : prefix);
-    TurnChoice* row = choices.data();
-    const auto emit_buy = [&]<bool Visible>(std::uint64_t key) {
-        TurnChoice& choice = *row++;
-        Primary& primary = choice.primary;
-        const auto pos = (key >> 10) & 15U;
-        const auto slot = static_cast<std::uint8_t>(pos % kMarketSlotsPerTier);
-        primary.source_tier.emplace(pos / kMarketSlotsPerTier + 1);
-        if constexpr (Visible) {
-            primary.family = PrimaryFamily::BuyVisible;
-            primary.source_slot.emplace(slot);
-        } else {
-            primary.family = PrimaryFamily::BuyReserved;
-            primary.reserve_slot.emplace(slot);
-            primary.reserve_owner.emplace(state.current_player);
-        }
-        primary.target_card_id.emplace(key & 127U);
-        primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
+    const auto* reserved = kPurchaseSources[state.current_player].data();
+    const auto* visible = kPurchaseSources[kMaxPlayers].data();
+    for (const auto key : buys) {
+        const auto* source = (key & detail::PurchaseSet::kVisibleBuy) ? visible : reserved;
+        auto& choice = choices.emplace_back(source[(key >> 10) & 15U]);
+        choice.primary.target_card_id.emplace(key & 127U);
+        choice.primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
         choice.eligible_nobles = eligible.current | eligible.unlocked[(key >> 7) & 7U];
-    };
-    // One boundary in sorted keys, not a family dispatch for every payment.
-    auto buy = buys.begin();
-    while (buy != buys.end() && !(*buy & detail::PurchaseSet::kVisibleBuy)) {
-        emit_buy.template operator()<false>(*buy++);
     }
-    while (buy != buys.end()) emit_buy.template operator()<true>(*buy++);
     if (full_offer) {
         const auto& rows = kFullReservations[state.bank_tokens[kGoldIndex] != 0];
         choices.insert(choices.end(), rows.begin(), rows.end());
-        row = choices.data() + buys.size();
+        auto* row = choices.data() + buys.size();
         for (unsigned i = 0; i < kMarketSlotCount; ++i) {
             row[kTierCount + i].primary.target_card_id = state.market_card_ids[i];
         }
@@ -178,6 +182,8 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         takes.append(choices, eligible.current);
         return;
     }
+    choices.resize(prefix);
+    auto* row = choices.data() + buys.size();
     const auto reservation = [&]() -> Primary& {
         TurnChoice& choice = *row++;
         choice.primary.token_delta[kGoldIndex] = state.bank_tokens[kGoldIndex] != 0;

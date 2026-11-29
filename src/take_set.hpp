@@ -299,6 +299,15 @@ static_assert(Universe<7>::kSize == 30);
 static_assert(Universe<8>::kSize == 50);
 static_assert(Universe<9>::kSize == 130);
 static_assert(Universe<10>::kSize == 301);
+
+// A selected delta constructs one complete row. No zero-fill pass over the
+// destination precedes it. The three overflow universes need 481 prototypes.
+template <int Held>
+inline constexpr auto kTakeRows = [] {
+    std::array<TurnChoice, Universe<Held>::kSize> rows{};
+    for (std::size_t i = 0; i < rows.size(); ++i) rows[i].primary.token_delta = kUniverse<Held>.deltas[i];
+    return rows;
+}();
 inline constexpr std::size_t kMostWords = Universe<kHoldLimit>::kWords;
 
 // With no returns, the entire ordered suffix is fixed by the bank alone.
@@ -399,13 +408,10 @@ public:
             }
             return;
         }
-        choices.resize(count);
-        auto* first = choices.data() + prefix;
         static_assert(PrimaryFamily{} == PrimaryFamily::Take && DecisionPhase{} == DecisionPhase::Main);
         for (std::size_t word = 0; word < words_; ++word) {
             for (std::uint64_t bits = bits_[word]; bits != 0; bits &= bits - 1) {
-                TurnChoice& choice = *first++;
-                choice.primary.token_delta = deltas_[64 * word + std::countr_zero(bits)];
+                TurnChoice& choice = choices.emplace_back(rows_[64 * word + std::countr_zero(bits)]);
                 choice.eligible_nobles = eligible;
             }
         }
@@ -418,7 +424,7 @@ private:
         const Table& table = take_set::kUniverse<Held>;
         const typename Table::Bits& gains = table.by_available[available];
         const typename Table::Bits& doubles = table.by_plenty[plenty];
-        deltas_ = table.deltas.data();
+        rows_ = take_set::kTakeRows<Held>.data();
         words_ = Table::kWords;
         if constexpr (Table::kGroupStates == 0) {
             for (std::size_t word = 0; word < Table::kWords; ++word) bits_[word] = gains[word] & doubles[word];
@@ -434,7 +440,7 @@ private:
     }
 
     const TurnChoice* bank_rows_ = nullptr;
-    const TokenDelta* deltas_ = nullptr;
+    const TurnChoice* rows_ = nullptr;
     // Only the selected universe's first `words_` words are written or read.
     std::array<std::uint64_t, take_set::kMostWords> bits_;
     std::size_t words_ = 0;

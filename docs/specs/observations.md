@@ -47,11 +47,13 @@ is not the acting seat is still that seat's knowledge of the decision; consumers
 must use `observe_actor`.
 
 `reveal(decision)` is the actor's view of an omniscient decision with every seat's
-concealed identity kept; a decision that has lost any identity cannot be revealed. It is
-a training-time input only -- a critic or label that may condition on the present hidden
-state -- and nothing that informs a seat's play takes it: policies, evaluators, search
-roots, records and boards see only `observe` views. It reveals the present, never the
-deck order or a future draw: those are chance, not hidden state.
+concealed identity kept; a decision that has lost any identity cannot be revealed. Of the
+actual game it is a training-time input only -- a critic or label that may condition on the
+present hidden state -- and nothing that informs a seat's play takes it: policies,
+evaluators, search roots, records and boards see only `observe` views. A seat's search may
+reveal a world it built from its own knowledge and its own draws, never the game's actual
+hidden state. It reveals the present, never the deck order or a future draw: those are
+chance, not hidden state.
 
 A view borrows its decision when no projection is needed; projected views and views
 from temporaries own it. Holders must preserve the decision's lifetime. Knowledge-only

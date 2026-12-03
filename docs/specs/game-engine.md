@@ -59,8 +59,10 @@ trace of typed steps (the choice, the visible nobles it names, its draw facts); 
 renderings derive from a step on demand, so recording costs no formatting and a recorded
 game plays as fast as the trusted staged primitives. It borrows an immutable catalog that
 MUST outlive it (the Python `Episode` keeps its `Catalog` alive). `view(seat)` is that seat's knowledge; `world()` is the host's
-omniscient state, never an agent input. Views and references to legal choices expire at
-selection.
+omniscient state, never an agent input. It also keeps every selected decision with its
+choice, so an agent can read the game's history as one seat knew it
+(`decided_view(index, seat)`), for example to infer other seats' concealed cards from their
+play. Views and references to legal choices expire at selection.
 
 Native and columnar agents select by index into the current legal choices; untrusted or
 persisted submissions select by key, checked against the current decision and rejected

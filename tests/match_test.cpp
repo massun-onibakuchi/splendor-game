@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 
 namespace {
@@ -74,6 +75,41 @@ TEST(MatchTest, FinishedGameCannotBecomeATimeout) {
     while (!episode.is_terminal()) episode.select(std::size_t{0});
     EXPECT_FALSE(episode.adjudicate_timeout(clock, 1000));
     EXPECT_EQ(episode.terminal()->reason, TerminalReason::MaxGamePlies);
+}
+
+TEST(MatchTest, DecidedHistoryKeepsSelectedDecisionsAsEachSeatKnewThem) {
+    using namespace splendor;
+    const Catalog catalog = Catalog::load(SPLENDOR_GAME_CATALOG);
+    TurnEpisode episode(catalog, 2, 40, 7, 8);
+    std::vector<Decision> worlds;
+    std::vector<TurnChoice> chosen;
+    while (!episode.is_terminal()) {
+        const auto& choices = episode.legal_choices();
+        // Blind reservations conceal cards from the other seat.
+        const auto blind = std::find_if(choices.begin(), choices.end(), [](const TurnChoice& choice) {
+            return choice.phase == DecisionPhase::Main && choice.primary.family == PrimaryFamily::ReserveBlind;
+        });
+        worlds.push_back(episode.world());
+        chosen.push_back(blind == choices.end() ? choices.back() : *blind);
+        episode.select(choice_key(chosen.back()));
+    }
+    ASSERT_EQ(episode.decided(), worlds.size());
+    bool concealed = false;
+    for (std::size_t index = 0; index < worlds.size(); ++index) {
+        EXPECT_EQ(episode.decided_choice(index), chosen[index]);
+        for (std::uint8_t observer = 0; observer < 2; ++observer) {
+            const PlayerView view = episode.decided_view(index, observer);
+            EXPECT_EQ(view, observe(worlds[index], observer));
+            for (const auto& reserve : view.state().players[1 - observer].reserves) {
+                if (reserve && reserve->concealed) {
+                    concealed = true;
+                    EXPECT_FALSE(reserve->card_id);
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(concealed);
+    EXPECT_THROW(episode.decided_view(worlds.size(), 0), std::out_of_range);
 }
 
 TEST(MatchTest, ReplayRequiresAllGeneratedFactsButNotRenderedChoices) {

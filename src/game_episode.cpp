@@ -71,13 +71,17 @@ std::optional<MatchResult> TurnEpisode::adjudicate_timeout(
 void TurnEpisode::select(const std::size_t choice_index) {
     if (terminal_) throw std::logic_error("episode is already terminal");
     if (choice_index >= choices_.size()) throw std::out_of_range("choice index is out of range");
-    apply(choices_[choice_index], false);
-    if (!terminal_) settle();
+    select_choice(choices_[choice_index]);
 }
 
 void TurnEpisode::select(const std::string_view action_key) {
     if (terminal_) throw std::logic_error("episode is already terminal");
-    apply(find_choice(choices_, action_key), false);
+    select_choice(find_choice(choices_, action_key));
+}
+
+void TurnEpisode::select_choice(const TurnChoice& choice) {
+    decided_.push_back({decision_, choice});
+    apply(choice, false);
     if (!terminal_) settle();
 }
 
@@ -85,6 +89,14 @@ std::vector<TurnTraceStep> TurnEpisode::drain_trace() {
     std::vector<TurnTraceStep> steps;
     steps.swap(trace_);
     return steps;
+}
+
+PlayerView TurnEpisode::decided_view(const std::size_t index, const std::uint8_t observer) const {
+    return splendor::observe(decided_.at(index).world, observer);
+}
+
+const TurnChoice& TurnEpisode::decided_choice(const std::size_t index) const {
+    return decided_.at(index).choice;
 }
 
 std::uint64_t TurnEpisode::decision_seed() const {

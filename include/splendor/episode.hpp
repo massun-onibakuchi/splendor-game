@@ -72,8 +72,20 @@ public:
     // Every choice applied since the previous drain, forced ones included.
     std::vector<TurnTraceStep> drain_trace();
 
+    // The exposed decisions selected so far, in play order (forced ones are not selected):
+    // decision `index` as `observer` knew it, and the choice its actor made there.
+    std::size_t decided() const noexcept { return decided_.size(); }
+    PlayerView decided_view(std::size_t index, std::uint8_t observer) const;
+    const TurnChoice& decided_choice(std::size_t index) const;
+
 private:
+    struct Decided {
+        Decision world;
+        TurnChoice choice;
+    };
+
     void settle();
+    void select_choice(const TurnChoice& choice);
     void apply(const TurnChoice& choice, bool forced);
 
     const Catalog& catalog_;
@@ -83,6 +95,7 @@ private:
     std::vector<TurnChoice> choices_;
     std::optional<TerminalFacts> terminal_;
     std::vector<TurnTraceStep> trace_;
+    std::vector<Decided> decided_;
 };
 
 }  // namespace splendor

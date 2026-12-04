@@ -27,10 +27,10 @@ ActionFamily main_family(const PrimaryFamily family) {
 // A take's gain: the positive part of its net delta, which the normal form makes the gain
 // itself (its return lies in other colours). Gold is never gained, so each gem colour's
 // count of 0, 1 or 2 is one base-3 digit.
-std::uint64_t gain_code(const Primary& primary) {
+std::uint64_t gain_code(const TurnChoice choice) {
     std::uint64_t code = 0;
     for (std::size_t color = kGoldIndex; color-- > 0;) {
-        code = 3 * code + static_cast<std::uint64_t>(std::max<int>(0, primary.token_delta[color]));
+        code = 3 * code + static_cast<std::uint64_t>(std::max<int>(0, choice.token_delta(color)));
     }
     return code;
 }
@@ -38,22 +38,17 @@ std::uint64_t gain_code(const Primary& primary) {
 // The identity of a choice's intent among those that can hold several parameters, or
 // none when the choice is its own intent: a take by its gain, a purchase by its source
 // family and card (a card sits in one market slot or one reserve slot).
-std::optional<std::uint64_t> shared_intent(const TurnChoice& choice) {
-    if (choice.phase != DecisionPhase::Main) return std::nullopt;
-    const Primary& primary = choice.primary;
-    switch (primary.family) {
-        case PrimaryFamily::Take: return gain_code(primary);
-        case PrimaryFamily::BuyVisible: return (std::uint64_t{1} << 32) | *primary.target_card_id;
-        case PrimaryFamily::BuyReserved: return (std::uint64_t{2} << 32) | *primary.target_card_id;
+std::optional<std::uint64_t> shared_intent(const TurnChoice choice) {
+    if (!choice.is_main()) return std::nullopt;
+    switch (choice.family()) {
+        case PrimaryFamily::Take: return gain_code(choice);
+        case PrimaryFamily::BuyVisible: return (std::uint64_t{1} << 32) | *choice.target_card_id();
+        case PrimaryFamily::BuyReserved: return (std::uint64_t{2} << 32) | *choice.target_card_id();
         case PrimaryFamily::ReserveVisible:
         case PrimaryFamily::ReserveBlind:
         case PrimaryFamily::PassForced: return std::nullopt;
     }
     throw std::logic_error("unknown primary family");
-}
-
-bool all_zero(const std::array<std::int8_t, kTokenColorCount>& delta) {
-    return std::all_of(delta.begin(), delta.end(), [](const auto value) { return value == 0; });
 }
 
 }  // namespace
@@ -79,14 +74,14 @@ void action_tree(const std::span<const TurnChoice> choices, std::vector<ActionNo
     shared.clear();
     std::uint16_t next = 0;
     for (std::size_t index = 0; index < choices.size(); ++index) {
-        const TurnChoice& choice = choices[index];
+        const TurnChoice choice = choices[index];
         ActionNode& node = nodes[index];
-        if (choice.phase == DecisionPhase::Cleanup) {
+        if (choice.is_cleanup()) {
             node = ActionNode{ActionFamily::Cleanup, next++, false};
             continue;
         }
-        node.family = main_family(choice.primary.family);
-        node.null = node.family == ActionFamily::Take && all_zero(choice.primary.token_delta);
+        node.family = main_family(choice.family());
+        node.null = choice.is_null_take();
         const std::optional<std::uint64_t> key = shared_intent(choice);
         if (!key) {
             node.intent = next++;

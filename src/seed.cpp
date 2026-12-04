@@ -69,6 +69,43 @@ void write_seed_preimage(
     out.push_back('}');
 }
 
+// Fast stack formatter for common unescaped domains and short coordinate lists.
+// Returns 0 if the domain needs escaping or the preimage exceeds `capacity`.
+std::size_t format_fast_preimage(
+    char* const out,
+    const std::size_t capacity,
+    const std::uint64_t root,
+    const std::string_view domain,
+    const std::span<const std::uint64_t> coordinates) noexcept {
+    // Upper bound: prefix + 23*coords + 12 + domain + 10 + 22 + 1.
+    if (coordinates.size() > 4 || domain.size() > 64) return 0;
+    for (const char ch : domain) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20 || ch == '"' || ch == '\\') return 0;
+    }
+    char* ptr = out;
+    std::memcpy(ptr, kPreimagePrefix.data(), kPreimagePrefix.size());
+    ptr += kPreimagePrefix.size();
+    for (std::size_t index = 0; index < coordinates.size(); ++index) {
+        if (index != 0) *ptr++ = ',';
+        *ptr++ = '"';
+        ptr = std::to_chars(ptr, out + capacity, coordinates[index]).ptr;
+        *ptr++ = '"';
+    }
+    constexpr std::string_view kMid = "],\"domain\":\"";
+    std::memcpy(ptr, kMid.data(), kMid.size());
+    ptr += kMid.size();
+    std::memcpy(ptr, domain.data(), domain.size());
+    ptr += domain.size();
+    constexpr std::string_view kRoot = "\",\"root\":\"";
+    std::memcpy(ptr, kRoot.data(), kRoot.size());
+    ptr += kRoot.size();
+    ptr = std::to_chars(ptr, out + capacity, root).ptr;
+    *ptr++ = '"';
+    *ptr++ = '}';
+    return static_cast<std::size_t>(ptr - out);
+}
+
 // The shortest preimage -- no coordinates, a one-byte domain, root 0 -- still fills the
 // first block, and the bytes completing it fit one word.
 static_assert(
@@ -114,13 +151,18 @@ std::uint64_t derive64(
     const std::string_view domain,
     const std::span<const std::uint64_t> coordinates) {
     if (domain.empty()) throw std::invalid_argument("seed domain must be nonempty");
-    // Reused per-thread storage keeps a derivation allocation-free and skips the first
-    // block whose state is already known.
-    thread_local std::string preimage;
     thread_local FirstBlockStates first_blocks;
-    write_seed_preimage(preimage, root, domain, coordinates);
+    char stack[256];
+    std::string_view view;
+    if (const std::size_t length = format_fast_preimage(stack, sizeof(stack), root, domain, coordinates)) {
+        view = {stack, length};
+    } else {
+        thread_local std::string preimage;
+        write_seed_preimage(preimage, root, domain, coordinates);
+        view = preimage;
+    }
     const Sha256::Digest digest =
-        Sha256::finish(first_blocks.of(preimage), preimage, Sha256::kBlockSize);
+        Sha256::finish(first_blocks.of(view), view, Sha256::kBlockSize);
     return (std::uint64_t{digest[0]} << 32U) | digest[1];
 }
 

@@ -12,6 +12,69 @@
 
 namespace splendor {
 
+// Sentinel-packed optional small identifier (`Storage` bytes). Out-of-range values
+// saturate to `kInvalid`, so downstream validation still rejects unknown IDs.
+template <typename T, typename Storage, Storage kNone, Storage kInvalid>
+class CompactOptionalId {
+public:
+    using value_type = T;
+    static constexpr Storage kEmptyRaw = kNone;
+
+    constexpr CompactOptionalId() noexcept = default;
+    constexpr CompactOptionalId(std::nullopt_t) noexcept {}
+    constexpr CompactOptionalId(const T value) noexcept
+        : raw_(value < kInvalid ? static_cast<Storage>(value) : kInvalid) {}
+    constexpr CompactOptionalId(const std::optional<T> value) noexcept
+        : raw_(value ? (*value < kInvalid ? static_cast<Storage>(*value) : kInvalid) : kNone) {}
+
+    constexpr CompactOptionalId& operator=(std::nullopt_t) noexcept {
+        raw_ = kNone;
+        return *this;
+    }
+    constexpr CompactOptionalId& operator=(const T value) noexcept {
+        raw_ = value < kInvalid ? static_cast<Storage>(value) : kInvalid;
+        return *this;
+    }
+    constexpr CompactOptionalId& operator=(const std::optional<T> value) noexcept {
+        raw_ = value ? (*value < kInvalid ? static_cast<Storage>(*value) : kInvalid) : kNone;
+        return *this;
+    }
+
+    constexpr bool has_value() const noexcept { return raw_ != kNone; }
+    constexpr explicit operator bool() const noexcept { return has_value(); }
+    constexpr T operator*() const noexcept { return static_cast<T>(raw_); }
+    constexpr T value() const {
+        if (!has_value()) throw std::bad_optional_access();
+        return static_cast<T>(raw_);
+    }
+    constexpr T value_or(const T fallback) const noexcept {
+        return has_value() ? static_cast<T>(raw_) : fallback;
+    }
+    constexpr Storage raw() const noexcept { return raw_; }
+    constexpr void reset() noexcept { raw_ = kNone; }
+    constexpr operator std::optional<T>() const noexcept {
+        return has_value() ? std::optional<T>(static_cast<T>(raw_)) : std::nullopt;
+    }
+
+    constexpr bool operator==(const CompactOptionalId&) const noexcept = default;
+    constexpr bool operator==(std::nullopt_t) const noexcept { return !has_value(); }
+    constexpr bool operator==(const T value) const noexcept {
+        return has_value() && static_cast<T>(raw_) == value;
+    }
+    constexpr bool operator==(const std::optional<T> other) const noexcept {
+        return has_value() == other.has_value()
+            && (!has_value() || static_cast<T>(raw_) == *other);
+    }
+
+private:
+    Storage raw_{kNone};
+};
+
+static_assert(kCardCount < 0xFE && kNobleCount < 0xFE && kMaxPlayers < 0xFE);
+using OptionalCardId = CompactOptionalId<std::uint16_t, std::uint8_t, 0xFF, 0xFE>;
+using OptionalSeatId = CompactOptionalId<std::uint8_t, std::uint8_t, 0xFF, 0xFE>;
+static_assert(sizeof(OptionalCardId) == 1 && sizeof(OptionalSeatId) == 1);
+
 // One reserved development card. `card_id` is absent exactly when the state's knowledge
 // does not carry the identity: a blind reservation made by a seat other than the one
 // whose knowledge the state holds. A concealed reserve was drawn blind and is still
@@ -19,12 +82,73 @@ namespace splendor {
 struct Reserve {
     std::uint8_t tier{};
     bool concealed{};
-    std::optional<std::uint16_t> card_id;
+    OptionalCardId card_id;
     constexpr Reserve() = default;
-    constexpr Reserve(std::uint8_t tier, std::optional<std::uint16_t> card, bool hidden)
+    constexpr Reserve(const std::uint8_t tier, const OptionalCardId card, const bool hidden)
         : tier(tier), concealed(hidden), card_id(card) {}
-    bool operator==(const Reserve&) const = default;
+    constexpr bool operator==(const Reserve&) const = default;
 };
+
+// Packed optional reserve slot (4 bytes vs 8 bytes for `std::optional<Reserve>`).
+class ReserveSlot {
+public:
+    using value_type = Reserve;
+
+    constexpr ReserveSlot() noexcept = default;
+    constexpr ReserveSlot(std::nullopt_t) noexcept {}
+    constexpr ReserveSlot(const Reserve& value) noexcept : value_(value), occupied_(true) {}
+    constexpr ReserveSlot(const std::optional<Reserve>& value) noexcept
+        : value_(value ? *value : Reserve{}), occupied_(value.has_value()) {}
+
+    constexpr ReserveSlot& operator=(std::nullopt_t) noexcept {
+        reset();
+        return *this;
+    }
+    constexpr ReserveSlot& operator=(const Reserve& value) noexcept {
+        value_ = value;
+        occupied_ = true;
+        return *this;
+    }
+    constexpr ReserveSlot& operator=(const std::optional<Reserve>& value) noexcept {
+        if (value) {
+            value_ = *value;
+            occupied_ = true;
+        } else {
+            reset();
+        }
+        return *this;
+    }
+
+    constexpr bool has_value() const noexcept { return occupied_; }
+    constexpr explicit operator bool() const noexcept { return occupied_; }
+    constexpr Reserve& operator*() noexcept { return value_; }
+    constexpr const Reserve& operator*() const noexcept { return value_; }
+    constexpr Reserve* operator->() noexcept { return &value_; }
+    constexpr const Reserve* operator->() const noexcept { return &value_; }
+    constexpr Reserve& value() {
+        if (!occupied_) throw std::bad_optional_access();
+        return value_;
+    }
+    constexpr const Reserve& value() const {
+        if (!occupied_) throw std::bad_optional_access();
+        return value_;
+    }
+    constexpr void reset() noexcept {
+        value_ = {};
+        occupied_ = false;
+    }
+    constexpr operator std::optional<Reserve>() const noexcept {
+        return occupied_ ? std::optional<Reserve>(value_) : std::nullopt;
+    }
+
+    constexpr bool operator==(const ReserveSlot&) const noexcept = default;
+    constexpr bool operator==(std::nullopt_t) const noexcept { return !occupied_; }
+
+private:
+    Reserve value_{};
+    bool occupied_{};
+};
+static_assert(sizeof(ReserveSlot) == 4);
 
 struct PlayerState {
     std::array<std::uint8_t, kTokenColorCount> tokens{};
@@ -32,9 +156,10 @@ struct PlayerState {
     std::uint16_t prestige{};
     std::uint8_t purchased_cards{};
     std::uint8_t noble_count{};
-    std::array<std::optional<Reserve>, kReserveSlotsPerPlayer> reserves{};
+    std::array<ReserveSlot, kReserveSlotsPerPlayer> reserves{};
     bool operator==(const PlayerState&) const = default;
 };
+static_assert(sizeof(PlayerState) == 28);
 
 // A game state together with the knowledge it carries. Knowledge lives only in the
 // reserve identities: the unknown set holds every card whose location this state
@@ -46,19 +171,20 @@ struct PlayerState {
 // entries of `players` are empty, as are the visible-noble slots past
 // `visible_noble_count(player_count)`.
 struct State {
-    std::array<PlayerState, kMaxPlayers> players{};
-    std::array<std::optional<std::uint16_t>, kMarketSlotCount> market_card_ids{};
     CardSet unknown_card_ids;
-    std::array<std::optional<std::uint16_t>, kMaxVisibleNobles> noble_ids{};
+    std::uint32_t game_ply{};
+    std::array<PlayerState, kMaxPlayers> players{};
+    std::array<OptionalCardId, kMarketSlotCount> market_card_ids{};
+    std::array<OptionalCardId, kMaxVisibleNobles> noble_ids{};
     std::array<std::uint8_t, kTokenColorCount> bank_tokens{};
     std::uint8_t player_count{};
     std::uint8_t current_player{};
     std::uint8_t starting_player{};
-    std::uint32_t game_ply{};
     bool endgame_triggered{};
-    std::optional<std::uint8_t> endgame_trigger_player;
+    OptionalSeatId endgame_trigger_player;
     bool operator==(const State&) const = default;
 };
+static_assert(sizeof(State) == 160);
 
 // The seated players, in seat order.
 inline std::span<const PlayerState> seated(const State& state) noexcept {

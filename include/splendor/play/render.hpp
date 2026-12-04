@@ -27,7 +27,7 @@ std::string board_json(
 // name for its slots.
 std::string choice_json(
     const TurnChoice& choice,
-    std::span<const std::optional<std::uint16_t>> noble_ids);
+    std::span<const OptionalCardId> noble_ids);
 
 // A decision's legal choices, in choice order.
 std::string choices_json(std::span<const TurnChoice> choices, const State& state);
@@ -48,6 +48,6 @@ std::string catalog_json(const Catalog& catalog);
 std::string choice_text(
     const TurnChoice& choice,
     const Catalog& catalog,
-    std::span<const std::optional<std::uint16_t>> noble_ids);
+    std::span<const OptionalCardId> noble_ids);
 
 }  // namespace splendor::play

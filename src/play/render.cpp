@@ -13,6 +13,10 @@ template <typename T> std::string json(const T& value);
 template <typename T> std::string json(const std::optional<T>& value) {
     return value ? json(*value) : "null";
 }
+template <typename T, typename Storage, Storage kNone, Storage kInvalid>
+std::string json(const CompactOptionalId<T, Storage, kNone, kInvalid>& value) {
+    return value ? json(*value) : "null";
+}
 template <typename T> std::string json(const T& value) {
     if constexpr (std::is_same_v<T, bool>) return value ? "true" : "false";
     else if constexpr (std::is_integral_v<T>) return std::to_string(value);
@@ -88,7 +92,7 @@ std::string board_json(
         const bool own = seat == view.observer();
         std::vector<std::string> reserves;
         for (std::size_t slot = 0; slot < kReserveSlotsPerPlayer; ++slot) {
-            const std::optional<Reserve>& reserve = player.reserves[slot];
+            const ReserveSlot& reserve = player.reserves[slot];
             if (!reserve) continue;
             std::string card = "{\"tier\":" + json(reserve->tier)
                 + ",\"card_id\":" + json(reserve->card_id)
@@ -114,32 +118,34 @@ std::string board_json(
 
 std::string choice_json(
     const TurnChoice& choice,
-    const std::span<const std::optional<std::uint16_t>> noble_ids) {
+    const std::span<const OptionalCardId> noble_ids) {
     const auto noble_at = [&](const std::uint8_t slot) -> std::optional<std::uint16_t> {
-        return slot < noble_ids.size() ? noble_ids[slot] : std::nullopt;
+        return slot < noble_ids.size() ? std::optional<std::uint16_t>(noble_ids[slot]) : std::nullopt;
     };
     std::string out = "{\"key\":\"" + choice_key(choice) + "\",\"phase\":\""
-        + std::string(decision_phase_name(choice.phase)) + "\"";
-    if (choice.phase == DecisionPhase::Cleanup) {
-        return out + ",\"returned\":" + json(choice.returned)
-            + ",\"noble_slot\":" + json(choice.noble_slot)
-            + ",\"noble\":" + (choice.noble_slot ? json(noble_at(*choice.noble_slot)) : "null") + '}';
+        + std::string(decision_phase_name(choice.phase())) + "\"";
+    if (choice.is_cleanup()) {
+        const auto noble = choice.noble_slot();
+        return out + ",\"returned\":" + json(choice.returned())
+            + ",\"noble_slot\":" + json(noble)
+            + ",\"noble\":" + (noble ? json(noble_at(*noble)) : "null") + '}';
     }
-    const Primary& primary = choice.primary;
     std::optional<std::size_t> market_slot;
-    if (primary.source_slot) market_slot = detail::market_index(*primary.source_tier, *primary.source_slot);
+    if (const auto slot = choice.source_slot()) {
+        market_slot = detail::market_index(*choice.source_tier(), *slot);
+    }
     std::vector<std::uint16_t> nobles;
     for (std::uint8_t slot = 0; slot < kMaxVisibleNobles; ++slot) {
-        if (!contains(choice.eligible_nobles, slot)) continue;
+        if (!contains(choice.eligible_nobles(), slot)) continue;
         if (const std::optional<std::uint16_t> id = noble_at(slot)) nobles.push_back(*id);
     }
-    return out + ",\"family\":\"" + std::string(primary_family_name(primary.family)) + "\""
-        + ",\"delta\":" + json(primary.token_delta)
-        + ",\"payment\":" + json(primary.payment)
-        + ",\"tier\":" + json(primary.source_tier)
+    return out + ",\"family\":\"" + std::string(primary_family_name(choice.family())) + "\""
+        + ",\"delta\":" + json(choice.token_delta())
+        + ",\"payment\":" + json(choice.payment())
+        + ",\"tier\":" + json(choice.source_tier())
         + ",\"market_slot\":" + json(market_slot)
-        + ",\"reserve_slot\":" + json(primary.reserve_slot)
-        + ",\"card\":" + json(primary.target_card_id)
+        + ",\"reserve_slot\":" + json(choice.reserve_slot())
+        + ",\"card\":" + json(choice.target_card_id())
         + ",\"eligible_nobles\":" + json(nobles) + '}';
 }
 
@@ -187,45 +193,48 @@ std::string catalog_json(const Catalog& catalog) {
 std::string choice_text(
     const TurnChoice& choice,
     const Catalog& catalog,
-    const std::span<const std::optional<std::uint16_t>> noble_ids) {
-    if (choice.phase == DecisionPhase::Cleanup) {
+    const std::span<const OptionalCardId> noble_ids) {
+    if (choice.is_cleanup()) {
         std::string out;
-        if (std::any_of(choice.returned.begin(), choice.returned.end(), [](auto count) { return count; })) {
-            out = "returned " + token_list(choice.returned);
+        const auto returned = choice.returned();
+        if (std::any_of(returned.begin(), returned.end(), [](auto count) { return count; })) {
+            out = "returned " + token_list(returned);
         }
-        if (choice.noble_slot && *choice.noble_slot < noble_ids.size() && noble_ids[*choice.noble_slot]) {
+        const auto noble = choice.noble_slot();
+        if (noble && *noble < noble_ids.size() && noble_ids[*noble]) {
             if (!out.empty()) out += "; ";
-            out += "claimed noble #" + std::to_string(*noble_ids[*choice.noble_slot]);
+            out += "claimed noble #" + std::to_string(*noble_ids[*noble]);
         }
         return out.empty() ? "ended the turn" : out;
     }
-    const Primary& primary = choice.primary;
     constexpr std::size_t kGold = static_cast<std::size_t>(Color::Gold);
-    const std::string gold = primary.token_delta[kGold] > 0 ? " +1 gold" : "";
-    switch (primary.family) {
+    const std::string gold = choice.token_delta(kGold) > 0 ? " +1 gold" : "";
+    const PrimaryFamily family = choice.family();
+    switch (family) {
         case PrimaryFamily::Take: {
-            if (is_null_take(primary)) return "took no tokens (the null move at ten tokens)";
-            const std::string returned = token_list(primary.token_delta, -1);
-            return "took " + token_list(primary.token_delta)
+            if (choice.is_null_take()) return "took no tokens (the null move at ten tokens)";
+            const auto delta = choice.token_delta();
+            const std::string returned = token_list(delta, -1);
+            return "took " + token_list(delta)
                 + (returned == "nothing" ? "" : " and returned " + returned);
         }
         case PrimaryFamily::PassForced:
             return "passed (no legal action)";
         case PrimaryFamily::ReserveBlind:
-            return "reserved a tier-" + std::to_string(*primary.source_tier) + " card from the deck" + gold;
+            return "reserved a tier-" + std::to_string(*choice.source_tier()) + " card from the deck" + gold;
         case PrimaryFamily::ReserveVisible:
         case PrimaryFamily::BuyVisible:
         case PrimaryFamily::BuyReserved:
             break;
     }
-    const Card& card = catalog.card(*primary.target_card_id);
+    const Card& card = catalog.card(*choice.target_card_id());
     const std::string label = "tier-" + std::to_string(card.tier) + ' '
         + std::string(kColorNames[static_cast<std::size_t>(card.bonus)]) + " card #"
         + std::to_string(card.id) + " (" + std::to_string(card.prestige) + " pt)";
-    if (primary.family == PrimaryFamily::ReserveVisible) return "reserved " + label + gold;
+    if (family == PrimaryFamily::ReserveVisible) return "reserved " + label + gold;
     return "bought " + label
-        + (primary.family == PrimaryFamily::BuyReserved ? " from reserve" : " from market")
-        + " paying " + token_list(primary.payment);
+        + (family == PrimaryFamily::BuyReserved ? " from reserve" : " from market")
+        + " paying " + token_list(choice.payment());
 }
 
 }  // namespace splendor::play

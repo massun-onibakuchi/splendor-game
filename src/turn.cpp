@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 
@@ -30,12 +31,11 @@ void require_valid(const ValidationResult& validation, const char* what) {
 
 constexpr std::string_view kMainKeyPrefix = "main|";
 
-// Reused by CLEANUP and its forced-choice check. Returns and nobles are each
+// Reused by CLEANUP choice enumeration. Returns and nobles are each
 // enumerated in key order, so their Cartesian product needs no sorting.
 struct CleanupScratch {
     std::vector<TokenCounts> discards;
     std::vector<std::optional<std::uint8_t>> nobles;
-    std::vector<std::uint8_t> eligible;
     static CleanupScratch& local() {
         thread_local CleanupScratch scratch;
         return scratch;
@@ -89,22 +89,20 @@ struct EligibleNobles {
 };
 
 // The source fields of a complete reservation offer never depend on card
-// identities. Construct the rows in bulk; only the twelve targets depend on
+// identities. Construct the 8-byte rows in bulk; only the twelve targets depend on
 // the board. Empty tiers and individual market holes use the sparse path.
 constexpr auto kFullReservations = [] {
     std::array<std::array<TurnChoice, kTierCount + kMarketSlotCount>, 2> offers{};
     for (unsigned gold = 0; gold < offers.size(); ++gold) {
         for (unsigned i = 0; i < offers[gold].size(); ++i) {
-            auto& primary = offers[gold][i].primary;
-            primary.token_delta[kGoldIndex] = static_cast<std::int8_t>(gold);
             if (i < kTierCount) {
-                primary.family = PrimaryFamily::ReserveBlind;
-                primary.source_tier.emplace(i + 1);
+                offers[gold][i] = TurnChoice::reserve_blind(static_cast<std::uint8_t>(i + 1), gold != 0);
             } else {
                 const auto index = i - kTierCount;
-                primary.family = PrimaryFamily::ReserveVisible;
-                primary.source_tier.emplace(index / kMarketSlotsPerTier + 1);
-                primary.source_slot.emplace(index % kMarketSlotsPerTier);
+                offers[gold][i] = TurnChoice::reserve_visible(
+                    static_cast<std::uint8_t>(index / kMarketSlotsPerTier + 1),
+                    static_cast<std::uint8_t>(index % kMarketSlotsPerTier),
+                    0, gold != 0);
             }
         }
     }
@@ -112,25 +110,33 @@ constexpr auto kFullReservations = [] {
 }();
 
 // A purchase's family, seat and source coordinates depend only on its position.
-// Copy that part of the row once, then fill the board-dependent fields.
-constexpr auto kPurchaseSources = [] {
-    std::array<std::array<TurnChoice, kMarketSlotCount>, kMaxPlayers + 1> sources{};
+// Pre-encode those bits into one 64-bit word per (owner, pos).
+constexpr auto kPurchaseSourceBits = [] {
+    std::array<std::array<std::uint64_t, kMarketSlotCount>, kMaxPlayers + 1> sources{};
     for (unsigned owner = 0; owner < sources.size(); ++owner) {
         for (unsigned pos = 0; pos < kMarketSlotCount; ++pos) {
-            auto& primary = sources[owner][pos].primary;
-            primary.source_tier.emplace(pos / kMarketSlotsPerTier + 1);
+            const auto tier = static_cast<std::uint8_t>(pos / kMarketSlotsPerTier + 1);
+            const auto slot = static_cast<std::uint8_t>(pos % kMarketSlotsPerTier);
             if (owner == kMaxPlayers) {
-                primary.family = PrimaryFamily::BuyVisible;
-                primary.source_slot.emplace(pos % kMarketSlotsPerTier);
+                sources[owner][pos] = TurnChoice::buy_visible(tier, slot, 0, {}).raw();
             } else {
-                primary.family = PrimaryFamily::BuyReserved;
-                primary.reserve_owner.emplace(owner);
-                primary.reserve_slot.emplace(pos % kMarketSlotsPerTier);
+                sources[owner][pos] = TurnChoice::buy_reserved(
+                    tier, static_cast<std::uint8_t>(owner), slot, 0, {}).raw();
             }
         }
     }
     return sources;
 }();
+
+// Packs six low-nibble payment bytes (white in byte 0 .. gold in byte 5) into
+// the 24-bit nibble field starting at bit `TurnChoice::kPayloadShift`.
+inline std::uint64_t pack_payment_nibbles(const std::uint64_t bytes) noexcept {
+    const std::uint64_t pairs =
+        ((bytes & 0x0f000f000f00ULL) >> 4) | (bytes & 0x000f000f000fULL);
+    const std::uint64_t nibbles =
+        (pairs & 0xffULL) | ((pairs >> 8) & 0xff00ULL) | ((pairs >> 16) & 0xff0000ULL);
+    return nibbles << TurnChoice::kPayloadShift;
+}
 
 void main_choices(const State& state, const Catalog& catalog, std::vector<TurnChoice>& choices) {
     const PlayerState& player = state.players[state.current_player];
@@ -152,62 +158,58 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
     const std::size_t prefix = buys.size() + reserve_count;
     const std::size_t count = prefix + takes.size();
     const EligibleNobles eligible(state, catalog, budget);
-    choices.clear();
     if (count == 0) {
         choices.resize(1);
-        choices[0].primary.family = PrimaryFamily::PassForced;
-        choices[0].eligible_nobles = eligible.current;
+        choices[0] = TurnChoice::pass_forced(eligible.current);
         return;
     }
+    choices.resize(prefix);
     choices.reserve(count);
-    const auto* reserved = kPurchaseSources[state.current_player].data();
-    const auto* visible = kPurchaseSources[kMaxPlayers].data();
+    TurnChoice* out = choices.data();
+    const auto* reserved = kPurchaseSourceBits[state.current_player].data();
+    const auto* visible = kPurchaseSourceBits[kMaxPlayers].data();
     for (const auto key : buys) {
         const auto* source = (key & detail::PurchaseSet::kVisibleBuy) ? visible : reserved;
-        auto& choice = choices.emplace_back(source[(key >> 10) & 15U]);
-        choice.primary.target_card_id.emplace(key & 127U);
-        choice.primary.payment = detail::unpack_payment(__builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy));
-        choice.eligible_nobles = eligible.current | eligible.unlocked[(key >> 7) & 7U];
+        const std::uint64_t pay_bytes = __builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy);
+        const SlotMask noble = eligible.current | eligible.unlocked[(key >> 7) & 7U];
+        const std::uint64_t bits = source[(key >> 10) & 15U]
+            | pack_payment_nibbles(pay_bytes)
+            | ((key & 127ULL) << TurnChoice::kCardShift)
+            | (static_cast<std::uint64_t>(noble) << TurnChoice::kEligibleShift);
+        *out++ = TurnChoice(bits);
     }
+    const bool has_gold = state.bank_tokens[kGoldIndex] != 0;
+    const std::uint64_t noble_bits = static_cast<std::uint64_t>(eligible.current) << TurnChoice::kEligibleShift;
     if (full_offer) {
-        const auto& rows = kFullReservations[state.bank_tokens[kGoldIndex] != 0];
-        choices.insert(choices.end(), rows.begin(), rows.end());
-        auto* row = choices.data() + buys.size();
-        for (unsigned i = 0; i < kMarketSlotCount; ++i) {
-            row[kTierCount + i].primary.target_card_id = state.market_card_ids[i];
+        const auto& rows = kFullReservations[has_gold];
+        for (unsigned i = 0; i < kTierCount; ++i) {
+            out[i] = TurnChoice(rows[i].raw() | noble_bits);
         }
-        if (eligible.current) {
-            for (unsigned i = 0; i < rows.size(); ++i) row[i].eligible_nobles = eligible.current;
+        for (unsigned i = 0; i < kMarketSlotCount; ++i) {
+            out[kTierCount + i] = TurnChoice(
+                rows[kTierCount + i].raw()
+                | noble_bits
+                | (static_cast<std::uint64_t>(state.market_card_ids[i].raw()) << TurnChoice::kCardShift));
         }
         takes.append(choices, eligible.current);
         return;
     }
-    choices.resize(prefix);
-    auto* row = choices.data() + buys.size();
-    const auto reservation = [&]() -> Primary& {
-        TurnChoice& choice = *row++;
-        choice.primary.token_delta[kGoldIndex] = state.bank_tokens[kGoldIndex] != 0;
-        choice.eligible_nobles = eligible.current;
-        return choice.primary;
-    };
     for (; decks != 0; decks &= decks - 1) {
-        Primary& primary = reservation();
-        primary.family = PrimaryFamily::ReserveBlind;
-        primary.source_tier.emplace(std::countr_zero(decks) + 1);
+        *out++ = TurnChoice::reserve_blind(
+            static_cast<std::uint8_t>(std::countr_zero(decks) + 1), has_gold, eligible.current);
     }
     for (; market; market &= market - 1) {
         const auto index = std::countr_zero(market);
-        Primary& primary = reservation();
-        primary.family = PrimaryFamily::ReserveVisible;
-        primary.source_tier.emplace(index / kMarketSlotsPerTier + 1);
-        primary.source_slot.emplace(index % kMarketSlotsPerTier);
-        primary.target_card_id = state.market_card_ids[index];
+        *out++ = TurnChoice::reserve_visible(
+            static_cast<std::uint8_t>(index / kMarketSlotsPerTier + 1),
+            static_cast<std::uint8_t>(index % kMarketSlotsPerTier),
+            *state.market_card_ids[index], has_gold, eligible.current);
     }
     takes.append(choices, eligible.current);
 }
 
 void require_phase(const Decision& decision, const TurnChoice& choice, const DecisionPhase phase) {
-    if (decision.phase != phase || choice.phase != phase) {
+    if (decision.phase != phase || choice.phase() != phase) {
         throw std::invalid_argument("turn choice belongs to another phase");
     }
 }
@@ -242,6 +244,61 @@ TurnStep complete_turn(
     step.decision.state = std::move(state);
     step.decision.phase = DecisionPhase::Main;
     return step;
+}
+
+// Counts return vectors for `excess` (1..3) without heap allocation.
+// Excess == 1 is the only case reachable after a MAIN reservation (+1 gold).
+std::size_t count_discard_variants(
+    const std::array<std::uint8_t, kTokenColorCount>& tokens,
+    const unsigned excess,
+    std::array<std::uint8_t, kTokenColorCount>& forced_return) noexcept {
+    if (excess == 0) {
+        forced_return = {};
+        return 1;
+    }
+    if (excess == 1) {
+        std::size_t nonzero = 0;
+        std::size_t last = 0;
+        for (std::size_t c = 0; c < kTokenColorCount; ++c) {
+            if (tokens[c] != 0) {
+                ++nonzero;
+                last = c;
+            }
+        }
+        if (nonzero == 1) {
+            forced_return = {};
+            forced_return[last] = 1;
+        }
+        return nonzero;
+    }
+    // Excess >= 2: only possible in intermediate states (e.g. validated CLEANUP inputs).
+    std::size_t nonzero = 0;
+    std::size_t last = 0;
+    for (std::size_t c = 0; c < kTokenColorCount; ++c) {
+        if (tokens[c] != 0) {
+            ++nonzero;
+            last = c;
+        }
+    }
+    if (nonzero == 1) {
+        forced_return = {};
+        forced_return[last] = static_cast<std::uint8_t>(excess);
+        return 1;
+    }
+    // Small DP over 6 colors for exact count of compositions summing to `excess`.
+    std::array<std::size_t, 4> dp{};
+    dp[0] = 1;
+    for (std::size_t c = 0; c < kTokenColorCount; ++c) {
+        const unsigned have = tokens[c];
+        if (have == 0) continue;
+        for (int s = static_cast<int>(excess); s >= 1; --s) {
+            std::size_t ways = dp[static_cast<std::size_t>(s)];
+            const int lim = std::min<int>(s, static_cast<int>(have));
+            for (int k = 1; k <= lim; ++k) ways += dp[static_cast<std::size_t>(s - k)];
+            dp[static_cast<std::size_t>(s)] = ways;
+        }
+    }
+    return dp[excess];
 }
 
 }  // namespace
@@ -331,7 +388,7 @@ MainOutcome apply_main(
     MainOutcome outcome;
     outcome.state = decision.state;
     if (const std::optional<OwedDraw> owed =
-            detail::apply_primary_effect(outcome.state, catalog, choice.primary)) {
+            detail::apply_primary_effect(outcome.state, catalog, choice)) {
         outcome.draw = owed;
         outcome.outcome_card_ids = outcome.state.unknown_card_ids & catalog.card_ids_for_tier(owed->tier);
     }
@@ -343,21 +400,28 @@ MainOutcome apply_main(
     outcome.forced_return = cleanup.forced_return;
     outcome.forced_noble = cleanup.forced_noble;
     if (cleanup.count == 1) {
-        // A forced cleanup's terminal facts read prestige, purchases and the ply,
-        // never the market or a reserve's identity, so an ending turn is adjudicated
-        // before its draw; a public refill is then left undrawn. A continuing turn's
-        // adjudication is discarded unread, so it is built in per-thread storage whose
-        // buffers each copy reuses.
-        thread_local State finished;
-        finished = outcome.state;
-        if (const std::optional<TerminalFacts> terminal = finish_cleanup(
-                finished, cleanup.forced_return, cleanup.forced_noble, max_game_plies,
-                catalog)) {
-            std::swap(outcome.state, finished);
-            outcome.terminal = terminal;
-            if (outcome.draw && outcome.draw->kind == DrawKind::Refill) {
-                outcome.draw.reset();
-                outcome.outcome_card_ids = {};
+        // Only adjudicate early when this turn can actually end the game (ply cap, or
+        // closing seat with endgame already triggered or reachable via the forced noble).
+        const State& st = outcome.state;
+        const bool may_terminate = st.game_ply + 1 >= max_game_plies
+            || (closes_round(st)
+                && (st.endgame_triggered
+                    || st.players[st.current_player].prestige
+                           + (cleanup.forced_noble
+                                  ? catalog.noble(*st.noble_ids[*cleanup.forced_noble]).prestige
+                                  : 0U)
+                           >= kTargetPrestige));
+        if (may_terminate) {
+            State finished = outcome.state;
+            if (const std::optional<TerminalFacts> terminal = finish_cleanup(
+                    finished, cleanup.forced_return, cleanup.forced_noble, max_game_plies,
+                    catalog)) {
+                outcome.state = std::move(finished);
+                outcome.terminal = terminal;
+                if (outcome.draw && outcome.draw->kind == DrawKind::Refill) {
+                    outcome.draw.reset();
+                    outcome.outcome_card_ids = {};
+                }
             }
         }
     }
@@ -383,13 +447,9 @@ TurnStep resolve_state(
         step.terminal = outcome.terminal;
         return step;
     }
-    const detail::CleanupSupport cleanup = detail::cleanup_support(state, catalog);
-    if (cleanup.count != outcome.cleanup_count) {
-        throw std::logic_error("the draw changed the cleanup support");
-    }
-    if (cleanup.count == 1) {
+    if (outcome.cleanup_count == 1) {
         return complete_turn(
-            std::move(state), cleanup.forced_return, cleanup.forced_noble, max_game_plies,
+            std::move(state), outcome.forced_return, outcome.forced_noble, max_game_plies,
             catalog);
     }
     TurnStep step;
@@ -424,7 +484,7 @@ TurnStep apply_cleanup(
     const Catalog& catalog) {
     require_phase(decision, choice, DecisionPhase::Cleanup);
     return complete_turn(
-        decision.state, choice.returned, choice.noble_slot, max_game_plies, catalog);
+        decision.state, choice.returned(), choice.noble_slot(), max_game_plies, catalog);
 }
 
 std::string_view decision_phase_name(const DecisionPhase phase) {
@@ -467,13 +527,12 @@ void fill_cleanup_choices(
     choices.clear();
     choices.reserve(returns.size() * nobles.size());
     for (const TokenCounts& variant : returns) {
+        std::array<std::uint8_t, kTokenColorCount> returned{};
+        for (std::size_t color = 0; color < kTokenColorCount; ++color) {
+            returned[color] = static_cast<std::uint8_t>(variant[color]);
+        }
         for (const auto noble : nobles) {
-            TurnChoice& choice = choices.emplace_back();
-            choice.phase = DecisionPhase::Cleanup;
-            for (std::size_t color = 0; color < kTokenColorCount; ++color) {
-                choice.returned[color] = static_cast<std::uint8_t>(variant[color]);
-            }
-            choice.noble_slot = noble;
+            choices.push_back(TurnChoice::cleanup(returned, noble));
         }
     }
 }
@@ -482,17 +541,20 @@ void fill_cleanup_choices(
 
 CleanupSupport cleanup_support(const State& state, const Catalog& catalog) {
     const PlayerState& player = state.players[state.current_player];
-    CleanupScratch& scratch = CleanupScratch::local();
-    discard_variants(player, TokenCounts{}, scratch.discards);
-    scratch.eligible.clear();
-    append_eligible_nobles(state, catalog, player.bonuses, scratch.eligible);
     CleanupSupport support;
-    support.count = scratch.discards.size() * std::max<std::size_t>(1, scratch.eligible.size());
-    if (support.count == 1) {
-        for (std::size_t color = 0; color < kTokenColorCount; ++color) {
-            support.forced_return[color] = static_cast<std::uint8_t>(scratch.discards.front()[color]);
-        }
-        if (!scratch.eligible.empty()) support.forced_noble = scratch.eligible.front();
+    unsigned total = 0;
+    for (const std::uint8_t count : player.tokens) total += count;
+    const unsigned excess = total > 10U ? total - 10U : 0U;
+    const std::size_t discard_count =
+        excess <= 3U ? count_discard_variants(player.tokens, excess, support.forced_return) : 0U;
+    SlotMask noble_mask = 0;
+    if (player.purchased_cards >= catalog.minimum_noble_bonuses()) {
+        noble_mask = eligible_noble_mask(state, catalog, player.bonuses);
+    }
+    const std::size_t eligible_count = static_cast<std::size_t>(std::popcount(noble_mask));
+    support.count = discard_count * std::max<std::size_t>(1, eligible_count);
+    if (support.count == 1 && eligible_count == 1) {
+        support.forced_noble = static_cast<std::uint8_t>(std::countr_zero(noble_mask));
     }
     return support;
 }
@@ -513,13 +575,13 @@ void legal_choices(
 }
 
 void append_choice_key(std::string& output, const TurnChoice& choice) {
-    switch (choice.phase) {
+    switch (choice.phase()) {
         case DecisionPhase::Main:
             output += kMainKeyPrefix;
-            append_primary_key(output, choice.primary);
+            append_primary_key(output, choice.primary());
             return;
         case DecisionPhase::Cleanup:
-            append_cleanup_key(output, choice.returned, choice.noble_slot);
+            append_cleanup_key(output, choice.returned(), choice.noble_slot());
             return;
     }
     throw std::invalid_argument("unknown decision phase");

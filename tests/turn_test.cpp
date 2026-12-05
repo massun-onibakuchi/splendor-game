@@ -53,7 +53,7 @@ State advanced_state(
     while (decision.state.game_ply < plies) {
         splendor::detail::legal_choices(decision, catalog, choices);
         auto chosen = std::find_if(choices.begin(), choices.end(), [&](const TurnChoice& choice) {
-            return choice.phase == DecisionPhase::Main && choice.primary.family == preferred;
+            return choice.is_main() && choice.family() == preferred;
         });
         if (chosen == choices.end()) chosen = choices.begin();
         if (splendor::detail::play_choice(decision, *chosen, seeds, kMaxGamePlies, catalog)) {
@@ -100,7 +100,7 @@ TurnChoice find_main(
     const PrimaryFamily family,
     const std::function<bool(const TurnChoice&)>& accept = [](const TurnChoice&) { return true; }) {
     const auto found = std::find_if(choices.begin(), choices.end(), [&](const TurnChoice& choice) {
-        return choice.primary.family == family && accept(choice);
+        return choice.family() == family && accept(choice);
     });
     if (found == choices.end()) throw std::logic_error("fixture lacks the primary");
     return *found;
@@ -183,7 +183,7 @@ TEST(StagedTurn, ReserveCommitsItsGoldAndReturnsAfterTheRefill) {
     const Decision root = main_decision(state);
     const std::vector<TurnChoice> mains = choices_of(root, catalog);
     const TurnChoice& reserve = find_main(mains, PrimaryFamily::ReserveVisible);
-    EXPECT_EQ(reserve.primary.token_delta[kGoldIndex], 1);
+    EXPECT_EQ(reserve.token_delta(kGoldIndex), 1);
     EXPECT_TRUE(splendor::choice_key(reserve).starts_with("main|"));
     const MainOutcome outcome = splendor::apply_main(root, reserve, kMaxGamePlies, catalog);
     ASSERT_TRUE(outcome.awaiting_draw());
@@ -206,10 +206,10 @@ TEST(StagedTurn, ReserveCommitsItsGoldAndReturnsAfterTheRefill) {
         ASSERT_EQ(cleanups.size(), splendor::kTokenColorCount);
         std::set<std::size_t> colors;
         for (const TurnChoice& choice : cleanups) {
-            EXPECT_EQ(choice.phase, DecisionPhase::Cleanup);
+            EXPECT_EQ(choice.phase(), DecisionPhase::Cleanup);
             EXPECT_TRUE(splendor::choice_key(choice).starts_with("cleanup|d="));
             for (std::size_t color = 0; color < splendor::kTokenColorCount; ++color) {
-                if (choice.returned[color]) colors.insert(color);
+                if (choice.returned(color)) colors.insert(color);
             }
         }
         EXPECT_EQ(colors.size(), splendor::kTokenColorCount);
@@ -223,7 +223,7 @@ TEST(StagedTurn, ReserveCommitsItsGoldAndReturnsAfterTheRefill) {
     no_gold.bank_tokens[kGoldIndex] = 0;
     const Decision dry = main_decision(no_gold);
     const TurnChoice& plain = find_main(choices_of(dry, catalog), PrimaryFamily::ReserveVisible);
-    for (const auto value : plain.primary.token_delta) EXPECT_EQ(value, 0);
+    for (const auto value : plain.token_delta()) EXPECT_EQ(value, 0);
     const MainOutcome forced = splendor::apply_main(dry, plain, kMaxGamePlies, catalog);
     EXPECT_EQ(forced.cleanup_count, 1U);
     const TurnStep next = splendor::resolve_main(
@@ -319,7 +319,7 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
             splendor::detail::legal_choices(decision, catalog, choices);
             normal.clear();
             for (const TurnChoice& choice : choices) {
-                if (choice.primary.family == PrimaryFamily::Take) normal.push_back(choice.primary.token_delta);
+                if (choice.family() == PrimaryFamily::Take) normal.push_back(choice.token_delta());
             }
             const std::set<TokenDelta> unique(normal.begin(), normal.end());
             ASSERT_EQ(unique.size(), normal.size()) << "a net delta has two descriptions";
@@ -378,7 +378,7 @@ TEST(StagedTurn, ActionTreeGroupsGainsAndPurchasesByIntent) {
     std::uint16_t next = 0;
     for (std::size_t index = 0; index < mains.size(); ++index) {
         const ActionNode& node = nodes[index];
-        const splendor::Primary& primary = mains[index].primary;
+        const splendor::Primary primary = mains[index].primary();
         ASSERT_LE(node.intent, next);
         if (node.intent == next) ++next;
         ++members[node.intent];
@@ -446,7 +446,7 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
     const Catalog catalog = load_catalog();
     const State base = ten_token_reserve_state(catalog);
     const auto tier_one = [](const TurnChoice& choice) {
-        return choice.primary.source_tier == std::optional<std::uint8_t>{1};
+        return choice.source_tier() == std::optional<std::uint8_t>{1};
     };
     const TurnChoice full = find_main(
         choices_of(main_decision(base), catalog), PrimaryFamily::ReserveVisible, tier_one);
@@ -469,12 +469,12 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
         const auto view = main_decision(splendor::observe(state, state.current_player));
         const auto seen = choices_of(view, catalog);
         EXPECT_EQ(std::any_of(seen.begin(), seen.end(), [&](const TurnChoice& choice) {
-            return choice.primary.family == PrimaryFamily::ReserveBlind && tier_one(choice);
+            return choice.family() == PrimaryFamily::ReserveBlind && tier_one(choice);
         }), kept != 0);
         const Decision root = main_decision(state);
         const TurnChoice& reserve =
             find_main(choices_of(root, catalog), PrimaryFamily::ReserveVisible, tier_one);
-        EXPECT_EQ(reserve.primary, full.primary);
+        EXPECT_EQ(reserve.primary(), full.primary());
         const MainOutcome outcome = splendor::apply_main(root, reserve, kMaxGamePlies, catalog);
         EXPECT_EQ(outcome.outcome_card_ids.size(), kept);
         EXPECT_EQ(outcome.awaiting_draw(), kept != 0);
@@ -499,7 +499,7 @@ TEST(StagedTurn, MainExposesTheEligibleNobleSetAtEveryCardinality) {
         for (const PrimaryFamily family :
              {PrimaryFamily::Take, PrimaryFamily::ReserveVisible}) {
             const TurnChoice& main = find_main(mains, family);
-            EXPECT_EQ(static_cast<std::size_t>(std::popcount(main.eligible_nobles)), eligible);
+            EXPECT_EQ(static_cast<std::size_t>(std::popcount(main.eligible_nobles())), eligible);
         }
         EXPECT_GT(expect_complete_turns(state, catalog), 0U);
     }
@@ -521,7 +521,7 @@ TEST(StagedTurn, JointCleanupIsTheProductOfReturnsAndNobles) {
         outcome, outcome.outcome_card_ids.front(), kMaxGamePlies, catalog);
     const std::vector<TurnChoice> cleanups = choices_of(step.decision, catalog);
     std::set<std::optional<std::uint8_t>> nobles;
-    for (const TurnChoice& cleanup : cleanups) nobles.insert(cleanup.noble_slot);
+    for (const TurnChoice& cleanup : cleanups) nobles.insert(cleanup.noble_slot());
     EXPECT_EQ(nobles.size(), 2U);
     EXPECT_FALSE(nobles.contains(std::nullopt));
     // Return first, then the noble: one completed turn claims exactly one noble.
@@ -573,7 +573,7 @@ TEST(StagedTurn, ForcedMainIsFollowedByADiscretionaryCleanup) {
     ASSERT_TRUE(splendor::validate_state(state, kMaxGamePlies, catalog));
     const std::vector<TurnChoice> mains = choices_of(main_decision(state), catalog);
     ASSERT_EQ(mains.size(), 1U);
-    EXPECT_EQ(mains.front().primary.family, PrimaryFamily::PassForced);
+    EXPECT_EQ(mains.front().family(), PrimaryFamily::PassForced);
 
     Decision decision = main_decision(state);
     std::vector<TurnChoice> choices;
@@ -745,13 +745,12 @@ TEST(StagedTurn, WholeGamesPlayToTerminalThroughStagedDecisions) {
             const auto chosen = std::max_element(
                 choices.begin(), choices.end(), [&](const TurnChoice& lhs, const TurnChoice& rhs) {
                     const auto score = [&](const TurnChoice& choice) {
-                        const splendor::Primary& row = choice.primary;
-                        const bool purchase = choice.phase == DecisionPhase::Main
-                            && (row.family == PrimaryFamily::BuyVisible
-                                || row.family == PrimaryFamily::BuyReserved);
-                        if (purchase) return 100 + catalog.card(*row.target_card_id).prestige;
-                        if (row.family == PrimaryFamily::ReserveBlind) return 3;
-                        return row.family == PrimaryFamily::ReserveVisible ? 2 : 0;
+                        const bool purchase = choice.is_main()
+                            && (choice.family() == PrimaryFamily::BuyVisible
+                                || choice.family() == PrimaryFamily::BuyReserved);
+                        if (purchase) return 100 + catalog.card(*choice.target_card_id()).prestige;
+                        if (choice.is_main() && choice.family() == PrimaryFamily::ReserveBlind) return 3;
+                        return choice.is_main() && choice.family() == PrimaryFamily::ReserveVisible ? 2 : 0;
                     };
                     return score(lhs) < score(rhs);
                 });
@@ -782,9 +781,9 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
     for (std::uint8_t tier = 1; tier <= 3; ++tier) {
         const TurnChoice& blind = find_main(
             mains, PrimaryFamily::ReserveBlind,
-            [&](const TurnChoice& choice) { return choice.primary.source_tier == tier; });
-        EXPECT_EQ(blind.primary.token_delta[kGoldIndex], 1);
-        EXPECT_FALSE(blind.primary.target_card_id.has_value());
+            [&](const TurnChoice& choice) { return choice.source_tier() == tier; });
+        EXPECT_EQ(blind.token_delta(kGoldIndex), 1);
+        EXPECT_FALSE(blind.target_card_id().has_value());
         const MainOutcome outcome = splendor::apply_main(root, blind, kMaxGamePlies, catalog);
         ASSERT_TRUE(outcome.awaiting_draw());
         EXPECT_EQ(outcome.draw->kind, splendor::DrawKind::BlindReserve);
@@ -847,7 +846,7 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
     const Decision viewed{splendor::observe(world, owner), DecisionPhase::Main};
     const TurnChoice& blind = find_main(
         choices_of(viewed, catalog), PrimaryFamily::ReserveBlind,
-        [&](const TurnChoice& choice) { return choice.primary.source_tier == catalog.card(theirs).tier; });
+        [&](const TurnChoice& choice) { return choice.source_tier() == catalog.card(theirs).tier; });
     const MainOutcome marginal = splendor::apply_main(viewed, blind, kMaxGamePlies, catalog);
     const auto& law = marginal.outcome_card_ids;
     EXPECT_NE(std::find(law.begin(), law.end(), theirs), law.end());

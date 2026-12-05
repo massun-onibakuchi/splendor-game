@@ -65,8 +65,8 @@ ScoringFixture scoring_fixture(
             }
             for (const TurnChoice& choice :
                  decision_choices(Decision{state, DecisionPhase::Main}, max_game_plies, catalog)) {
-                if (choice.primary.family == PrimaryFamily::BuyVisible
-                    && choice.primary.target_card_id == card_id) {
+                if (choice.family() == PrimaryFamily::BuyVisible
+                    && choice.target_card_id() == card_id) {
                     return {state, choice};
                 }
             }
@@ -147,7 +147,7 @@ TEST(MainChoice, CapTerminationIsNeutralAndEqualTurnsTakePrecedence) {
     const std::vector<TurnChoice> mains =
         decision_choices(Decision{short_game, DecisionPhase::Main}, 1, catalog);
     const auto take = std::find_if(mains.begin(), mains.end(), [](const TurnChoice& choice) {
-        return choice.primary.family == PrimaryFamily::Take;
+        return choice.family() == PrimaryFamily::Take;
     });
     ASSERT_NE(take, mains.end());
     const MainOutcome capped = apply_main(Decision{short_game, DecisionPhase::Main}, *take, 1, catalog);

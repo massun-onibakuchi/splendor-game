@@ -661,13 +661,13 @@ void Match::record(
     for (std::size_t position = 0; position < trace.size(); ++position) {
         const TurnTraceStep& step = trace[position];
         const TurnChoice& choice = step.choice;
-        if (choice.phase == DecisionPhase::Main
-            && (choice.primary.family == PrimaryFamily::BuyVisible
-                || choice.primary.family == PrimaryFamily::BuyReserved)) {
-            purchases_[step.actor].push_back(*choice.primary.target_card_id);
+        if (choice.is_main()
+            && (choice.family() == PrimaryFamily::BuyVisible
+                || choice.family() == PrimaryFamily::BuyReserved)) {
+            purchases_[step.actor].push_back(*choice.target_card_id());
         }
-        if (choice.phase == DecisionPhase::Cleanup && choice.noble_slot && step.noble_ids[*choice.noble_slot]) {
-            nobles_[step.actor].push_back(*step.noble_ids[*choice.noble_slot]);
+        if (const auto noble = choice.noble_slot(); noble && step.noble_ids[*noble]) {
+            nobles_[step.actor].push_back(*step.noble_ids[*noble]);
         }
         const bool chosen = position == 0 && !step.forced;
         std::string text = choice_text(choice, catalog_, step.noble_ids);
@@ -676,7 +676,7 @@ void Match::record(
             {"index", Json(static_cast<std::uint64_t>(steps_.size() + 1))},
             {"game_ply", Json(step.game_ply)},
             {"actor", Json(step.actor)},
-            {"phase", Json(decision_phase_name(choice.phase))},
+            {"phase", Json(decision_phase_name(choice.phase()))},
             {"action_key", Json(choice_key(choice))},
             {"forced", Json(step.forced)},
             {"choice", Json::parse(choice_json(choice, step.noble_ids))},

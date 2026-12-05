@@ -15,7 +15,8 @@ TurnEpisode::TurnEpisode(
     : catalog_(catalog),
       max_game_plies_(max_game_plies),
       seeds_(episode_seed),
-      decision_{initial_state(catalog_, player_count, max_game_plies, setup_seed), DecisionPhase::Main} {
+      initial_state_(initial_state(catalog_, player_count, max_game_plies, setup_seed)),
+      decision_{initial_state_, DecisionPhase::Main} {
     settle();
 }
 
@@ -32,12 +33,12 @@ void TurnEpisode::settle() {
 
 // `detail::play_choice`, recording the choice, the draw it owed and, after a MAIN, the
 // forced cleanup that completed its turn.
-void TurnEpisode::apply(const TurnChoice& choice, const bool forced) {
+void TurnEpisode::apply(const TurnChoice choice, const bool forced) {
     TurnTraceStep step;
+    step.choice = choice;
     step.game_ply = decision_.state.game_ply;
     step.actor = decision_.state.current_player;
     step.forced = forced;
-    step.choice = choice;
     step.noble_ids = decision_.state.noble_ids;
     detail::PlayedChoice played;
     terminal_ = detail::play_choice(decision_, choice, seeds_, max_game_plies_, catalog_, &played);
@@ -49,15 +50,15 @@ void TurnEpisode::apply(const TurnChoice& choice, const bool forced) {
     }
     if (played.forced_cleanup) {
         TurnTraceStep cleanup;
+        cleanup.choice = *played.forced_cleanup;
         cleanup.game_ply = step.game_ply;
         cleanup.actor = step.actor;
         cleanup.forced = true;
-        cleanup.choice = *played.forced_cleanup;
         cleanup.noble_ids = step.noble_ids;
-        trace_.push_back(std::move(step));
-        trace_.push_back(std::move(cleanup));
+        trace_.push_back(step);
+        trace_.push_back(cleanup);
     } else {
-        trace_.push_back(std::move(step));
+        trace_.push_back(step);
     }
     if (terminal_) choices_.clear();
 }
@@ -79,8 +80,8 @@ void TurnEpisode::select(const std::string_view action_key) {
     select_choice(find_choice(choices_, action_key));
 }
 
-void TurnEpisode::select_choice(const TurnChoice& choice) {
-    decided_.push_back({decision_, choice});
+void TurnEpisode::select_choice(const TurnChoice choice) {
+    decided_choices_.push_back(choice);
     apply(choice, false);
     if (!terminal_) settle();
 }
@@ -91,12 +92,34 @@ std::vector<TurnTraceStep> TurnEpisode::drain_trace() {
     return steps;
 }
 
+void TurnEpisode::drain_trace(std::vector<TurnTraceStep>& out) {
+    out.assign(trace_.begin(), trace_.end());
+    trace_.clear();
+}
+
 PlayerView TurnEpisode::decided_view(const std::size_t index, const std::uint8_t observer) const {
-    return splendor::observe(decided_.at(index).world, observer);
+    if (index >= decided_choices_.size()) {
+        throw std::out_of_range("decided index is out of range");
+    }
+    if (!replay_ || replay_->index > index) {
+        if (!replay_) replay_.emplace();
+        replay_->decision = Decision{initial_state_, DecisionPhase::Main};
+        replay_->index = 0;
+        (void)detail::play_forced(
+            replay_->decision, replay_->choices, seeds_, max_game_plies_, catalog_);
+    }
+    while (replay_->index < index) {
+        (void)detail::play_choice(
+            replay_->decision, decided_choices_[replay_->index], seeds_, max_game_plies_, catalog_);
+        (void)detail::play_forced(
+            replay_->decision, replay_->choices, seeds_, max_game_plies_, catalog_);
+        ++replay_->index;
+    }
+    return splendor::observe(Decision(replay_->decision), observer);
 }
 
 const TurnChoice& TurnEpisode::decided_choice(const std::size_t index) const {
-    return decided_.at(index).choice;
+    return decided_choices_.at(index);
 }
 
 std::uint64_t TurnEpisode::decision_seed() const {

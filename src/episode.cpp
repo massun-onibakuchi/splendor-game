@@ -62,10 +62,8 @@ std::optional<TerminalFacts> play_choice(
             played->draw = outcome.draw;
             played->drawn_card = card;
             if (outcome.cleanup_count == 1) {
-                TurnChoice& cleanup = played->forced_cleanup.emplace();
-                cleanup.phase = DecisionPhase::Cleanup;
-                cleanup.returned = outcome.forced_return;
-                cleanup.noble_slot = outcome.forced_noble;
+                played->forced_cleanup = TurnChoice::cleanup(
+                    outcome.forced_return, outcome.forced_noble);
             }
         }
         step = resolve_main(std::move(outcome), card, max_game_plies, catalog);

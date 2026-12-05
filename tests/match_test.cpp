@@ -87,7 +87,7 @@ TEST(MatchTest, DecidedHistoryKeepsSelectedDecisionsAsEachSeatKnewThem) {
         const auto& choices = episode.legal_choices();
         // Blind reservations conceal cards from the other seat.
         const auto blind = std::find_if(choices.begin(), choices.end(), [](const TurnChoice& choice) {
-            return choice.phase == DecisionPhase::Main && choice.primary.family == PrimaryFamily::ReserveBlind;
+            return choice.is_main() && choice.family() == PrimaryFamily::ReserveBlind;
         });
         worlds.push_back(episode.world());
         chosen.push_back(blind == choices.end() ? choices.back() : *blind);

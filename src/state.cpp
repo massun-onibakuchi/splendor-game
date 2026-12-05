@@ -70,6 +70,18 @@ unsigned detail::nonempty_decks(const State& state, const Catalog& catalog) {
     return mask;
 }
 
+bool detail::tier_deck_nonempty(const State& state, const Catalog& catalog, const std::uint8_t tier) {
+    const CardSet unknown = state.unknown_card_ids & catalog.card_ids_for_tier(tier);
+    if (unknown.empty()) return false;
+    std::size_t hidden = 0;
+    for (const PlayerState& player : seated(state)) {
+        for (const auto& reserve : player.reserves) {
+            if (reserve && !reserve->card_id && reserve->tier == tier) ++hidden;
+        }
+    }
+    return hidden == 0 || unknown.size() > hidden;
+}
+
 bool knows_own_reserves(const State& state, const std::uint8_t seat) noexcept {
     return std::all_of(
         state.players[seat].reserves.begin(), state.players[seat].reserves.end(),
@@ -277,17 +289,19 @@ State initial_state(
     state.bank_tokens = {gems, gems, gems, gems, gems, kGoldSupply};
 
     std::uint64_t counter = 0;
+    std::array<std::uint16_t, kCardCount> ids{};
     for (std::uint8_t tier = 1; tier <= kTierCount; ++tier) {
         const auto& cards = catalog.card_ids_for_tier(tier);
-        std::vector<std::uint16_t> ids(cards.begin(), cards.end());
-        for (std::size_t index = ids.size() - 1; index > 0; --index) {
+        std::size_t count = 0;
+        for (const std::uint16_t id : cards) ids[count++] = id;
+        for (std::size_t index = count - 1; index > 0; --index) {
             const std::size_t other = random_counter(setup_seed, counter++) % (index + 1);
             std::swap(ids[index], ids[other]);
         }
         for (std::size_t slot = 0; slot < kMarketSlotsPerTier; ++slot) {
             state.market_card_ids[(tier - 1) * kMarketSlotsPerTier + slot] = ids[slot];
         }
-        for (std::size_t i = kMarketSlotsPerTier; i < ids.size(); ++i) state.unknown_card_ids.insert(ids[i]);
+        for (std::size_t i = kMarketSlotsPerTier; i < count; ++i) state.unknown_card_ids.insert(ids[i]);
     }
 
     std::array<std::uint16_t, kNobleCount> noble_ids{};
@@ -298,10 +312,6 @@ State initial_state(
     }
     for (std::size_t slot = 0; slot < visible_noble_count(player_count); ++slot) {
         state.noble_ids[slot] = noble_ids[slot];
-    }
-    if (const ValidationResult result = validate_state(
-            state, max_game_plies, catalog); !result) {
-        throw std::logic_error("generated invalid initial state: " + result.message);
     }
     return state;
 }

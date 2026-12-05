@@ -155,8 +155,8 @@ private:
     }
 
     using BoardIds = std::array<std::uint8_t, kLanes>;
-    static_assert(kCardCount < 128);
-    static constexpr std::uint8_t kAbsent = 127;
+    static_assert(kCardCount < 120);
+    static constexpr std::uint8_t kAbsent = OptionalCardId::kEmptyRaw;
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     __attribute__((target("ssse3"))) static unsigned project(__m128i bytes, __m128i index) {
@@ -215,15 +215,16 @@ private:
         };
         const auto affordable = within(0) & within(1) & within(2) & within(3) & within(4);
         BoardIds ids;
-        ids.fill(kAbsent);
-        for (unsigned i = 0; i < kMarketSlotCount; ++i) ids[i] = state.market_card_ids[i].value_or(kAbsent);
+        static_assert(sizeof(OptionalCardId) == 1 && kMarketSlotCount == 12);
+        std::memcpy(ids.data(), state.market_card_ids.data(), kMarketSlotCount);
+        ids[12] = ids[13] = ids[14] = ids[15] = kAbsent;
         unsigned held = 0;
         for (unsigned i = 0; i < kReserveSlotsPerPlayer; ++i) {
             const auto& reserve = actor.reserves[i];
             if (!reserve) continue;
             ++held;
             if (!reserve->card_id) throw std::logic_error("the actor's reserve carries no identity");
-            ids[kMarketSlotCount + i] = *reserve->card_id;
+            ids[kMarketSlotCount + i] = reserve->card_id.raw();
         }
         can_reserve_ = held < kReserveSlotsPerPlayer;
         // Only reservations need occupancy; unaffordable and absent IDs are
@@ -231,7 +232,8 @@ private:
         if (can_reserve_) {
 #if defined(__x86_64__) && defined(__SSE2__)
             const auto packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ids.data()));
-            const unsigned absent = _mm_movemask_epi8(_mm_cmpeq_epi8(packed, _mm_set1_epi8(kAbsent)));
+            const unsigned absent = _mm_movemask_epi8(
+                _mm_cmpeq_epi8(packed, _mm_set1_epi8(static_cast<char>(kAbsent))));
             market_ = ~absent & ((1U << kMarketSlotCount) - 1);
 #else
             for (unsigned i = 0; i < kMarketSlotCount; ++i) market_ |= static_cast<unsigned>(ids[i] != kAbsent) << i;

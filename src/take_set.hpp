@@ -300,12 +300,12 @@ static_assert(Universe<8>::kSize == 50);
 static_assert(Universe<9>::kSize == 130);
 static_assert(Universe<10>::kSize == 301);
 
-// A selected delta constructs one complete row. No zero-fill pass over the
-// destination precedes it. The three overflow universes need 481 prototypes.
+// A selected delta constructs one complete 8-byte row. No zero-fill pass over the
+// destination precedes it. The three overflow universes need 481 prototypes (3.8 KB).
 template <int Held>
 inline constexpr auto kTakeRows = [] {
     std::array<TurnChoice, Universe<Held>::kSize> rows{};
-    for (std::size_t i = 0; i < rows.size(); ++i) rows[i].primary.token_delta = kUniverse<Held>.deltas[i];
+    for (std::size_t i = 0; i < rows.size(); ++i) rows[i] = TurnChoice::take(kUniverse<Held>.deltas[i]);
     return rows;
 }();
 inline constexpr std::size_t kMostWords = Universe<kHoldLimit>::kWords;
@@ -343,7 +343,7 @@ inline constexpr auto kBankRows = [] {
         for (unsigned p = 0; p < kBankMasks; ++p) {
             if (p & ~a) continue;
             for (auto bits = bank_bits(a, p); bits; bits &= bits - 1) {
-                rows[row++].primary.token_delta = kUniverse<kNoReturnHeld>.deltas[std::countr_zero(bits)];
+                rows[row++] = TurnChoice::take(kUniverse<kNoReturnHeld>.deltas[std::countr_zero(bits)]);
             }
         }
     }
@@ -401,18 +401,25 @@ public:
         if (size_ == 0) return;
         const auto prefix = choices.size();
         const auto count = prefix + size_;
+        const std::uint64_t noble_bits = static_cast<std::uint64_t>(eligible) << TurnChoice::kEligibleShift;
         if (bank_rows_) {
-            choices.insert(choices.end(), bank_rows_, bank_rows_ + size_);
-            if (eligible) {
-                for (auto i = prefix; i < count; ++i) choices[i].eligible_nobles = eligible;
+            choices.resize(count);
+            TurnChoice* dst = choices.data() + prefix;
+            if (!noble_bits) {
+                std::memcpy(dst, bank_rows_, size_ * sizeof(TurnChoice));
+            } else {
+                for (std::size_t i = 0; i < size_; ++i) {
+                    dst[i] = TurnChoice(bank_rows_[i].raw() | noble_bits);
+                }
             }
             return;
         }
-        static_assert(PrimaryFamily{} == PrimaryFamily::Take && DecisionPhase{} == DecisionPhase::Main);
+        choices.resize(count);
+        TurnChoice* dst = choices.data() + prefix;
         for (std::size_t word = 0; word < words_; ++word) {
+            const TurnChoice* base = rows_ + 64 * word;
             for (std::uint64_t bits = bits_[word]; bits != 0; bits &= bits - 1) {
-                TurnChoice& choice = choices.emplace_back(rows_[64 * word + std::countr_zero(bits)]);
-                choice.eligible_nobles = eligible;
+                *dst++ = TurnChoice(base[std::countr_zero(bits)].raw() | noble_bits);
             }
         }
     }

@@ -82,7 +82,7 @@ inline void append_discards(
         out.push_back(current);
         return;
     }
-    if (room[color] < left) return;
+    if (color >= kTokenColorCount || room[color] < left) return;
     for (int count = 0; count <= std::min(after[color], left); ++count) {
         current[color] = count;
         append_discards(after, room, color + 1, left - count, current, out);
@@ -142,6 +142,10 @@ std::optional<OwedDraw> apply_primary_effect(
     State& state,
     const Catalog& catalog,
     const Primary& primary);
+std::optional<OwedDraw> apply_primary_effect(
+    State& state,
+    const Catalog& catalog,
+    TurnChoice choice);
 
 // Places the drawn card where the draw is owed -- the market slot, or the identity of
 // the actor's blind reservation -- and removes it from the unknown set in the same

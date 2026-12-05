@@ -16,18 +16,19 @@ namespace splendor {
 // noble slots name. A blind draw's identity belongs only to its owner's observation,
 // never to this trace. Keys and renderings derive from the typed choice on demand.
 struct TurnTraceStep {
+    TurnChoice choice;
     std::uint32_t game_ply{};
     std::uint8_t actor{};
     bool forced{};
-    TurnChoice choice;
-    std::array<std::optional<std::uint16_t>, kMaxVisibleNobles> noble_ids{};
+    std::array<OptionalCardId, kMaxVisibleNobles> noble_ids{};
     // A public refill: its tier-major market slot and the card placed there. An ending
     // turn leaves its refill undrawn.
-    std::optional<std::uint8_t> refill_slot;
-    std::optional<std::uint16_t> refill_card;
-    std::optional<std::uint8_t> blind_draw_tier;
+    OptionalSeatId refill_slot;
+    OptionalCardId refill_card;
+    OptionalSeatId blind_draw_tier;
     bool operator==(const TurnTraceStep&) const = default;
 };
+static_assert(sizeof(TurnTraceStep) == 24);
 
 // A recorded game, independent of policies, runtimes and player kinds. Forced choices and
 // chance are resolved natively. The catalog is borrowed and must outlive the episode.
@@ -35,6 +36,9 @@ struct TurnTraceStep {
 // also available to a training-time critic. Views and legal-choice references expire at
 // the next selection. Batched producers use the typed turn/episode primitives without
 // recording a trace.
+//
+// History stores only the initial state and the 8-byte selected choices; `decided_view`
+// replays through a cached forward cursor on demand so recording costs no state copies.
 class TurnEpisode {
 public:
     TurnEpisode(
@@ -71,31 +75,35 @@ public:
 
     // Every choice applied since the previous drain, forced ones included.
     std::vector<TurnTraceStep> drain_trace();
+    void drain_trace(std::vector<TurnTraceStep>& out);
 
     // The exposed decisions selected so far, in play order (forced ones are not selected):
     // decision `index` as `observer` knew it, and the choice its actor made there.
-    std::size_t decided() const noexcept { return decided_.size(); }
+    std::size_t decided() const noexcept { return decided_choices_.size(); }
     PlayerView decided_view(std::size_t index, std::uint8_t observer) const;
     const TurnChoice& decided_choice(std::size_t index) const;
 
 private:
-    struct Decided {
-        Decision world;
-        TurnChoice choice;
+    struct ReplayCursor {
+        Decision decision;
+        std::size_t index{};
+        std::vector<TurnChoice> choices;
     };
 
     void settle();
-    void select_choice(const TurnChoice& choice);
-    void apply(const TurnChoice& choice, bool forced);
+    void select_choice(TurnChoice choice);
+    void apply(TurnChoice choice, bool forced);
 
     const Catalog& catalog_;
     std::uint32_t max_game_plies_;
     detail::EpisodeSeeds seeds_;
+    State initial_state_;
     Decision decision_;
     std::vector<TurnChoice> choices_;
     std::optional<TerminalFacts> terminal_;
     std::vector<TurnTraceStep> trace_;
-    std::vector<Decided> decided_;
+    std::vector<TurnChoice> decided_choices_;
+    mutable std::optional<ReplayCursor> replay_;
 };
 
 }  // namespace splendor

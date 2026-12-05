@@ -38,29 +38,33 @@ void write_choice_columns(const std::span<const TurnChoice> choices, ChoiceColum
     reset<std::uint8_t>(out.returned, rows * kTokenColorCount, 0);
     reset<std::uint8_t>(out.noble_slot, rows, kNoChoiceField);
     for (std::size_t row = 0; row < rows; ++row) {
-        const TurnChoice& choice = choices[row];
-        out.phase[row] = static_cast<std::uint8_t>(choice.phase);
+        const TurnChoice choice = choices[row];
+        out.phase[row] = static_cast<std::uint8_t>(choice.phase());
         out.family[row] = static_cast<std::uint8_t>(nodes[row].family);
         out.intent[row] = nodes[row].intent;
         out.null_take[row] = nodes[row].null ? 1 : 0;
         const std::size_t wide = row * kTokenColorCount;
-        if (choice.phase == DecisionPhase::Cleanup) {
-            std::copy(choice.returned.begin(), choice.returned.end(), out.returned.begin() + wide);
-            out.noble_slot[row] = field(choice.noble_slot);
+        if (choice.is_cleanup()) {
+            const auto returned = choice.returned();
+            std::copy(returned.begin(), returned.end(), out.returned.begin() + wide);
+            out.noble_slot[row] = field(choice.noble_slot());
             continue;
         }
-        const Primary& primary = choice.primary;
-        out.primary[row] = static_cast<std::uint8_t>(primary.family);
-        std::copy(primary.token_delta.begin(), primary.token_delta.end(), out.token_delta.begin() + wide);
-        std::copy(primary.payment.begin(), primary.payment.end(), out.payment.begin() + wide);
-        out.tier[row] = field(primary.source_tier);
-        if (primary.source_tier && primary.source_slot) {
-            out.market_slot[row] =
-                static_cast<std::uint8_t>(detail::market_index(*primary.source_tier, *primary.source_slot));
+        out.primary[row] = static_cast<std::uint8_t>(choice.family());
+        const auto delta = choice.token_delta();
+        const auto pay = choice.payment();
+        std::copy(delta.begin(), delta.end(), out.token_delta.begin() + wide);
+        std::copy(pay.begin(), pay.end(), out.payment.begin() + wide);
+        const auto tier = choice.source_tier();
+        const auto slot = choice.source_slot();
+        out.tier[row] = field(tier);
+        if (tier && slot) {
+            out.market_slot[row] = static_cast<std::uint8_t>(detail::market_index(*tier, *slot));
         }
-        out.reserve_slot[row] = field(primary.reserve_slot);
-        out.card[row] = primary.target_card_id ? *primary.target_card_id : kNoChoiceCard;
-        out.eligible_nobles[row] = choice.eligible_nobles;
+        out.reserve_slot[row] = field(choice.reserve_slot());
+        const auto card = choice.target_card_id();
+        out.card[row] = card ? *card : kNoChoiceCard;
+        out.eligible_nobles[row] = choice.eligible_nobles();
     }
 }
 

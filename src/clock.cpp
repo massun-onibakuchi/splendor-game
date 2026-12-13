@@ -55,6 +55,14 @@ void GameClock::stop(const double now_ms) {
     since_.reset();
 }
 
+void GameClock::renew_turn_allowance() {
+    if (since_ || control_.kind != ClockKind::Turn) {
+        throw std::logic_error("only a stopped turn clock can renew its allowance");
+    }
+    const auto seat = require_actor();
+    limits_[seat] = used_ + static_cast<double>(control_.allowance_ms[seat]);
+}
+
 void GameClock::record(
     const std::uint8_t seat, const std::uint32_t game_ply, const std::uint64_t used_ms) {
     if (since_) throw std::logic_error("a running clock cannot adopt a logged decision");
@@ -62,7 +70,10 @@ void GameClock::record(
     if (actor_ && game_ply == game_ply_) {
         if (seat != *actor_) throw std::logic_error("a game ply has one acting seat");
     } else {
-        if (actor_ && control_.kind == ClockKind::Bank) limits_[*actor_] -= used_;
+        if (actor_) {
+            if (control_.kind == ClockKind::Bank) limits_[*actor_] -= used_;
+            else limits_[*actor_] = static_cast<double>(control_.allowance_ms[*actor_]);
+        }
         actor_ = seat;
         game_ply_ = game_ply;
     }

@@ -58,9 +58,14 @@ time. Settings map onto native per-seat policies:
 
 | Time control | Allowance | Out of time |
 | --- | --- | --- |
-| Per turn | `human_seconds` for human seats, `agent_seconds` for agent seats, fresh each turn | Human: flagged or `timeout` loss, as chosen; agent: nothing (its timer ends its search) |
+| Fixed (`turn`) | One equal allowance per exposed decision, including discretionary CLEANUP | Human: flag or `timeout` loss, as chosen; agent: its timer ends its search |
 | Bank | One bank per seat for the game, no increment | Any seat: `timeout` loss |
 
+- New fixed-time games require equal `human_seconds` and `agent_seconds`. Restored
+  games retain the logged values. Both seat kinds get a fresh allowance on
+  discretionary CLEANUP, regardless of how much MAIN used. Forced steps take no
+  time. Elapsed times remain turn-cumulative. Neither pausing nor restarting refunds
+  time spent on the pending decision.
 - Pondering spends no bank. A timeout loses for the timed-out seat alone; every other seat
   shares the win.
 - Closing or replacing a match adjudicates expiry at its stopped clock before archiving.

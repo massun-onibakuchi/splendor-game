@@ -15,7 +15,7 @@ import urllib.request
 import pytest
 
 HUMAN = {"kind": "human"}
-TURN = {"kind": "turn", "human_seconds": 600, "agent_seconds": 1, "timeout": "forfeit"}
+TURN = {"kind": "turn", "human_seconds": 600, "agent_seconds": 600, "timeout": "forfeit"}
 
 
 def _get(url: str) -> dict:

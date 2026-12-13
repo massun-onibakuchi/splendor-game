@@ -40,6 +40,9 @@ public:
     void run(std::uint8_t seat, std::uint32_t game_ply, double now_ms);
     // Ends the running segment, if any.
     void stop(double now_ms);
+    // Start a fresh allowance within the stopped turn without resetting cumulative use.
+    // Only at a new decision, never on resume; banks have no increments.
+    void renew_turn_allowance();
     // Adopts a logged decision while stopped: as `run` would, then the turn has used
     // `used_ms`, the turn-cumulative time the log recorded at that decision.
     void record(std::uint8_t seat, std::uint32_t game_ply, std::uint64_t used_ms);
@@ -50,7 +53,7 @@ public:
     std::optional<std::uint8_t> actor() const noexcept { return actor_; }
     // The current turn's use.
     std::int64_t used_ms(double now_ms) const;
-    // The current turn's limit: the seat's allowance, or its bank when the turn began.
+    // Cumulative turn deadline: allowance from its latest grant, or bank at turn start.
     std::int64_t limit_ms() const;
     // Whether the current turn has used its whole limit.
     bool expired(double now_ms) const;
@@ -67,8 +70,8 @@ private:
     double used(double now_ms) const;
 
     TimeControl control_;
-    // Each seat's limit at the start of its next turn: its allowance under `Turn`; its
-    // bank, net of every ended turn, under `Bank`.
+    // Current or next turn deadline per seat. A renewed allowance includes time already
+    // used in the current turn. Banks are net of all ended turns.
     std::vector<double> limits_;
     std::optional<std::uint8_t> actor_;
     std::uint32_t game_ply_{};

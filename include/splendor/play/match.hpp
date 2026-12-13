@@ -60,7 +60,8 @@ struct Seat {
 // A match's conditions as the board chose them: `{seats: [{kind: "human"} | {kind: "agent",
 // actor: <offered name>, ponder}], time_control: {kind: "turn", human_seconds, agent_seconds,
 // timeout: "flag"|"forfeit"} | {kind: "bank", seconds}, show_analysis, seed}`. Seat 0 starts;
-// the seat count is the game's.
+// the seat count is the game's. The fixed allowance is equal for new games and renews
+// on every discretionary decision.
 struct MatchSettings {
     std::vector<Seat> seats;
     std::uint64_t seed{};
@@ -175,6 +176,7 @@ private:
     void expire(double now_ms);
     void halt();
     void advance(double now_ms);
+    void grant_cleanup();
     void launch(JobKind kind, std::uint8_t seat, double now_ms, std::optional<std::size_t> position = {});
     std::int64_t decided(double now_ms);
     // Plays a legal choice by index or key, then logs it and the position it leads to.

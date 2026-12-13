@@ -105,14 +105,16 @@ draw: that cleanup belongs to a decision taken after the draw, with what it reve
 ## Match clock and result
 
 [`GameClock`](../../include/splendor/clock.hpp) owns elapsed time and per-seat timeout
-policy. A turn is one actor at one game ply: MAIN and CLEANUP share its allowance.
+policy. A turn is one actor at one game ply: MAIN and CLEANUP share its cumulative use.
 `run`/`stop` delimit charged segments; pauses and pondering charge no match time. Hosts
 supply monotonic milliseconds, not timestamps received from agents. Starting another ply
 charges the completed turn once; `record` restores cumulative turn use while stopped, so
 restoring MAIN then CLEANUP does not charge MAIN twice.
 
 A bank has no increment and always forfeits at expiry. A per-turn allowance resets every
-turn and either flags overtime or forfeits according to its seat's policy.
+turn and either flags overtime or forfeits according to its seat's policy. A host can
+renew that allowance at a decision boundary while stopped: the new deadline is time
+already used plus one allowance, not an increment added to the unused balance.
 [`adjudicate_timeout`](../../include/splendor/match.hpp) reads the pending board and its
 clock without mutating either. Hosts adjudicate before accepting a move and freeze the
 clock when play ends. An already finished `TurnEpisode` cannot become a timeout.

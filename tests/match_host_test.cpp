@@ -29,7 +29,7 @@ Json agent(const std::string& name, const bool ponder = false) {
 
 Json human() { return Json::parse(R"({"kind":"human"})"); }
 
-MatchSettings settings(Json::Array seats, const std::string& time_control = R"({"kind":"turn","human_seconds":60,"agent_seconds":5,"timeout":"flag"})",
+MatchSettings settings(Json::Array seats, const std::string& time_control = R"({"kind":"turn","human_seconds":5,"agent_seconds":5,"timeout":"flag"})",
                        const bool show_analysis = true) {
     return parse_settings(Json(Json::Object{{"seats", Json(std::move(seats))},
                                             {"time_control", Json::parse(time_control)},
@@ -74,6 +74,8 @@ TEST(MatchHost, SettingsSeatAnyKindsAtEverySupportedCount) {
     EXPECT_THROW(settings({human(), agent("unoffered")}), std::invalid_argument);
     EXPECT_THROW(settings({human(), agent("A")}, R"({"kind":"turn","human_seconds":0,"agent_seconds":5,"timeout":"flag"})"),
                  std::invalid_argument);
+    EXPECT_THROW(Match(catalog(), host(), settings({human(), agent("A")},
+        R"({"kind":"turn","human_seconds":60,"agent_seconds":5,"timeout":"flag"})"), 0), std::invalid_argument);
 }
 
 // A human and an agent alternate: the human submits keys at its revision, the agent's move
@@ -205,6 +207,41 @@ TEST(MatchHost, APausedLogRestartsAtItsPendingDecision) {
     EXPECT_EQ(Json::parse(restored->archive_log(10'000)).at("steps"), log.at("steps"));
     EXPECT_EQ(restored->clock().used_ms(10'000), 700);
     EXPECT_EQ(restored->episode().world(), match.episode().world());
+}
+
+TEST(MatchHost, CleanupGetsAFreshAllowanceOnlyOnceAcrossPauseAndRestore) {
+    Match match(catalog(), host(), settings({agent("A"), agent("B")}), 1'700'000'000'000ULL);
+    match.start(0);
+    // Both take three twice, then two of one untouched color each, then the last
+    // two colors. Reserving with ten tokens leaves a discretionary return.
+    double now = 0;
+    for (const auto delta : {"1,1,1,0,0,0", "1,1,1,0,0,0", "1,1,1,0,0,0", "1,1,1,0,0,0",
+                             "0,0,0,2,0,0", "0,0,0,0,2,0", "0,0,0,1,1,0", "0,0,0,1,1,0"}) {
+        const auto& choices = match.episode().legal_choices();
+        const auto take = std::find_if(choices.begin(), choices.end(), [&](const TurnChoice& choice) {
+            return choice_key(choice).starts_with(std::string("main|take|d=") + delta + "|");
+        });
+        ASSERT_NE(take, choices.end());
+        match.play_agent(match.job()->id, take - choices.begin(), {}, ++now);
+    }
+    const auto& choices = match.episode().legal_choices();
+    const auto reserve = std::find_if(choices.begin(), choices.end(), is_blind_reservation);
+    ASSERT_NE(reserve, choices.end());
+    now += 5004;
+    match.play_agent(match.job()->id, reserve - choices.begin(), {}, now);
+    ASSERT_TRUE(match.episode().legal_choices().front().is_cleanup());
+    EXPECT_EQ(match.clock().remaining_ms(0, now), 5000);
+    match.pause(now + 700);
+    match.resume(now + 2000);
+    EXPECT_EQ(match.clock().remaining_ms(0, now + 2300), 4000);
+    const Json log = Json::parse(match.archive_log(now + 2300));
+    EXPECT_EQ(log.at("pending_elapsed_ms").as_uint("pending"), 6004U);
+    auto restored = Match::restore(catalog(), host(), log, 20'000);
+    restored->resume(30'000);
+    EXPECT_EQ(restored->clock().remaining_ms(0, 30'000), 4000);
+    play_agent_first(*restored, 34'000);
+    EXPECT_EQ(restored->clock().remaining_ms(0, 34'000), 5000);
+    EXPECT_EQ(restored->clock().remaining_ms(1, 34'000), 5000);
 }
 
 // An agent that holds a card another seat cannot identify reports its own knowledge: other

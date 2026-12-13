@@ -49,7 +49,7 @@ Json parse_time_control(const Json& raw) {
         return Json(Json::Object{{"kind", "bank"}, {"seconds", raw.at("seconds").as_uint("seconds", 32, true)}});
     }
     if (kind != "turn") reject("time_control kind must be turn or bank");
-    raw.closed({"kind", "human_seconds", "agent_seconds", "timeout"}, "turn time control");
+    raw.closed({"kind", "human_seconds", "agent_seconds", "timeout"}, "fixed time control");
     const std::string& timeout = raw.at("timeout").as_string("timeout");
     if (timeout != "flag" && timeout != "forfeit") reject("timeout must be flag or forfeit");
     return Json(Json::Object{
@@ -60,8 +60,7 @@ Json parse_time_control(const Json& raw) {
     });
 }
 
-// Seat-indexed allowances: one bank each, or each kind's turn allowance; only a human's
-// per-turn overtime can forfeit, and a bank always does.
+// Fixed time renews on a discretionary cleanup; only human overtime can forfeit.
 TimeControl native_time_control(const MatchSettings& settings) {
     const Json& raw = settings.time_control;
     TimeControl control;
@@ -83,9 +82,11 @@ std::string time_control_text(const Json& control) {
         return "bank " + std::to_string(control.at("seconds").as_uint("seconds"))
             + " s each, no increment, out of time loses";
     }
-    return "human " + std::to_string(control.at("human_seconds").as_uint("seconds")) + " s, agent "
-        + std::to_string(control.at("agent_seconds").as_uint("seconds")) + " s per turn, timeout "
-        + control.at("timeout").as_string("timeout");
+    const auto human = control.at("human_seconds").as_uint("seconds");
+    const auto agent = control.at("agent_seconds").as_uint("seconds");
+    const std::string times = human == agent ? std::to_string(human) + " s each"
+        : "human " + std::to_string(human) + " s, agent " + std::to_string(agent) + " s";
+    return times + " per decision, timeout " + control.at("timeout").as_string("timeout");
 }
 
 // UTC from Unix milliseconds (proleptic Gregorian), without the C library's shared state.
@@ -239,6 +240,12 @@ Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std
 
 Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, const std::uint64_t unix_ms)
     : Match(catalog, std::move(host), std::move(settings), {}, {}) {
+    // Archives retain their recorded settings. New games have one fixed allowance.
+    const Json& control = settings_.time_control;
+    if (control.at("kind").as_string("kind") != "bank"
+        && control.at("human_seconds").as_uint("seconds") != control.at("agent_seconds").as_uint("seconds")) {
+        reject("human and agent time must be equal");
+    }
     const Utc now = utc(unix_ms);
     started_at_ = now.iso;
     game_id_ = game_id_of(settings_, now.compact);
@@ -350,6 +357,7 @@ void Match::replay(const Json& log, const double now_ms) {
     const std::uint8_t actor = episode_->current_player();
     clock_.run(actor, episode_->game_ply(), now_ms);
     clock_.stop(now_ms);
+    grant_cleanup();
     const std::uint64_t pending = log.at("pending_elapsed_ms").as_uint("pending_elapsed_ms");
     if (static_cast<std::int64_t>(pending) < clock_.used_ms(now_ms)) {
         reject("pending time precedes the turn's last logged decision");
@@ -412,7 +420,7 @@ void Match::play(const std::string_view action_key, const std::uint64_t submitte
     if (settings_.seats[actor].kind != SeatKind::Human) reject("it is not a human seat's turn");
     // A pondering agent's view of this decision is recorded with the move.
     Json ponder = !live_.is_null() && live_.at("kind").as_string("kind") == "ponder" ? live_ : Json();
-    // Only a human's per-turn allowance can be overrun and played on (`flag`).
+    // A human may play past a fixed deadline under the flag policy.
     const bool overtime = clock_.expired(now_ms);
     std::string key(action_key);
     const auto& choices = episode_->legal_choices();
@@ -589,6 +597,15 @@ void Match::halt() {
     thinking_since_.reset();
 }
 
+// The episode consumes forced steps itself. Only a pending choice after MAIN needs
+// another allowance. Restore calls this before charging time spent on that choice.
+void Match::grant_cleanup() {
+    if (clock_.control().kind == ClockKind::Turn
+        && !episode_->is_terminal() && episode_->world().phase == DecisionPhase::Cleanup) {
+        clock_.renew_turn_allowance();
+    }
+}
+
 void Match::advance(const double now_ms) {
     if (episode_->is_terminal()) {
         halt();
@@ -599,7 +616,6 @@ void Match::advance(const double now_ms) {
         return;
     }
     const std::uint8_t actor = episode_->current_player();
-    // One turn's time covers its MAIN and CLEANUP decisions.
     clock_.run(actor, episode_->game_ply(), now_ms);
     if (!job_) {
         if (settings_.seats[actor].kind == SeatKind::Agent) {
@@ -648,6 +664,8 @@ void Match::apply_choice(
         episode_->select(key);
     }
     record(elapsed_ms, std::move(search), std::move(ponder), overtime);
+    // Replay rebuilds the clock separately from the recorded times.
+    if (!replay_) grant_cleanup();
     history_.push_back(Snapshot{episode_->world(), episode_->terminal(), nobles_, purchases_});
     live_ = Json();
     touch();

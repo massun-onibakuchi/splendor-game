@@ -16,7 +16,7 @@ from splendor_game import Catalog
 from splendor_play._native import catalog_view
 from splendor_play.agents import AgentFactory, MatchSetup
 from splendor_play.archive import Archive
-from splendor_play.match import Match
+from splendor_play.match import Match, games_json
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -54,11 +54,12 @@ class _Host:
         self.agents = agents
         self.catalog = Catalog(catalog_path)
         self.archive = archive
-        # Static for the server's lifetime: offered actors, conditions, rules and catalog.
+        # Static for the server's lifetime: offered actors and the seat counts they play, each
+        # seat count's rules, and the catalog.
+        actors = [{**actor.summary(), "player_counts": list(actor.player_counts)} for actor in setup.actors]
         self.config = (
-            '{"actors":' + json.dumps([actor.summary() for actor in setup.actors])
-            + ',"conditions":' + json.dumps(dict(setup.conditions))
-            + ',"max_game_plies":' + json.dumps(setup.max_game_plies)
+            '{"actors":' + json.dumps(actors)
+            + ',"games":' + json.dumps(games_json(setup))
             + ',"catalog":' + catalog_view(self.catalog) + "}"
         ).encode()
         self.lock = threading.Lock()

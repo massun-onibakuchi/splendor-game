@@ -27,17 +27,23 @@ class Actor:
     label: str
     identity: str
     reports: bool = True
+    player_counts: tuple[int, ...] = (2, 3, 4)
 
     def summary(self) -> dict[str, Any]:
         return {"label": self.label, "identity": self.identity}
 
 
 @dataclass(frozen=True)
+class Rules:
+    max_game_plies: int
+    conditions: Mapping[str, Any] = field(default_factory=lambda: {"search": "scripted"})
+
+
+@dataclass(frozen=True)
 class Setup:
     actors: tuple[Actor, ...]
+    games: Mapping[int, Rules]
     log_contract: str = MATCH_LOG_SCHEMA
-    max_game_plies: int = MAX_GAME_PLIES
-    conditions: Mapping[str, Any] = field(default_factory=lambda: {"search": "scripted"})
 
 
 class _Thought:
@@ -74,7 +80,7 @@ class _Thought:
 
 
 class ScriptedAgent:
-    def __init__(self, actor: Actor, seat: int) -> None:
+    def __init__(self, actor: Actor, seat: int, player_count: int) -> None:
         self.actor = actor
         self.seat = seat
 
@@ -90,8 +96,10 @@ SILENT = Actor("Silent @1", "silent-v1", reports=False)
 
 
 def _server(archive, static, max_game_plies: int):
+    """`max_game_plies` caps two-seat games; larger tables get the same rounds."""
+    games = {count: Rules(max_game_plies * count // 2) for count in (2, 3, 4)}
     server = make_server(
-        Setup((ACTOR, SILENT), max_game_plies=max_game_plies), ScriptedAgent, static=static,
+        Setup((ACTOR, SILENT), games), ScriptedAgent, static=static,
         catalog_path=STANDARD_CATALOG, archive=Archive(archive, log_contract=MATCH_LOG_SCHEMA),
         host="127.0.0.1", port=0,
     )

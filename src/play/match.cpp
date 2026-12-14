@@ -144,18 +144,42 @@ void member(std::string& out, const std::string_view key, const Json& value) {
     value.dump_to(out);
 }
 
+// A `games` key: a decimal seat count a match can have.
+std::uint8_t player_count_key(const std::string& key) {
+    const auto seats = key.size() == 1 ? static_cast<std::uint8_t>(key[0] - '0') : std::uint8_t{0};
+    if (!supported_player_count(seats)) reject("a game's key is a seat count from two to four");
+    return seats;
+}
+
 }  // namespace
 
+const GameRules& MatchHost::game(const std::size_t seats) const {
+    const auto found = seats > kMaxPlayers ? games.end() : games.find(static_cast<std::uint8_t>(seats));
+    if (found == games.end()) reject("this host offers no " + std::to_string(seats) + "-player games");
+    return found->second;
+}
+
 MatchHost parse_host(const Json& description) {
-    description.closed({"log_contract", "max_game_plies", "conditions", "actors"}, "match host");
-    MatchHost host{
-        description.at("log_contract").as_string("log_contract"),
-        static_cast<std::uint32_t>(description.at("max_game_plies").as_uint("max_game_plies", 32, true)),
-        description.at("conditions"), {}};
+    description.closed({"log_contract", "games", "actors"}, "match host");
+    MatchHost host{description.at("log_contract").as_string("log_contract"), {}, {}};
+    for (const auto& [key, rules] : description.at("games").as_object("games")) {
+        rules.closed({"max_game_plies", "conditions"}, "game rules");
+        host.games[player_count_key(key)] = GameRules{
+            static_cast<std::uint32_t>(rules.at("max_game_plies").as_uint("max_game_plies", 32, true)),
+            rules.at("conditions")};
+    }
+    if (host.games.empty()) reject("a match host offers at least one seat count");
     for (const Json& actor : description.at("actors").as_array("actors")) {
-        actor.closed({"name", "identity", "summary"}, "actor");
-        host.actors.push_back(
-            {actor.at("name").as_string("name"), actor.at("identity").as_string("identity"), actor.at("summary")});
+        actor.closed({"name", "identity", "summary", "player_counts"}, "actor");
+        std::vector<std::uint8_t> counts;
+        for (const Json& count : actor.at("player_counts").as_array("player_counts")) {
+            const auto seats = static_cast<std::uint8_t>(count.as_uint("player count", 8));
+            if (!host.games.contains(seats)) reject("an actor plays only seat counts its host offers");
+            counts.push_back(seats);
+        }
+        if (counts.empty()) reject("an actor plays at least one seat count");
+        host.actors.push_back({actor.at("name").as_string("name"), actor.at("identity").as_string("identity"),
+                               actor.at("summary"), std::move(counts)});
     }
     return host;
 }
@@ -164,7 +188,7 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
     request.closed({"seats", "time_control", "show_analysis", "seed"}, "match settings");
     MatchSettings settings;
     const Json::Array& seats = request.at("seats").as_array("seats");
-    if (seats.size() < kMinPlayers || seats.size() > kMaxPlayers) reject("a match seats two to four players");
+    static_cast<void>(host.game(seats.size()));  // Throws for a seat count the host does not offer.
     for (const Json& raw : seats) {
         const std::string& kind = raw.at("kind").as_string("seat kind");
         Seat seat;
@@ -179,6 +203,10 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
             const auto offered = std::find_if(host.actors.begin(), host.actors.end(),
                 [&name](const Actor& actor) { return actor.name == name; });
             if (offered == host.actors.end()) reject("unknown actor: " + name);
+            if (std::find(offered->player_counts.begin(), offered->player_counts.end(), seats.size())
+                == offered->player_counts.end()) {
+                reject(name + " does not play " + std::to_string(seats.size()) + "-player games");
+            }
             seat.kind = SeatKind::Agent;
             seat.name = offered->name;
             seat.identity = offered->identity;
@@ -228,7 +256,7 @@ Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std
       setup_seed_(derive64(settings_.seed, kSetupSeedDomain)),
       episode_seed_(derive64(settings_.seed, kEpisodeSeedDomain)),
       episode_(std::make_shared<TurnEpisode>(
-          catalog_, static_cast<std::uint8_t>(settings_.seats.size()), host_.max_game_plies, setup_seed_,
+          catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies, setup_seed_,
           episode_seed_)),
       clock_(native_time_control(settings_)),
       rendered_(settings_.seats.size()),
@@ -268,7 +296,8 @@ std::unique_ptr<Match> Match::restore(
     // Resume identity: the restarted game continues under the logged ply cap, which decides
     // when it ends. Rules and catalog need no comparison: replay requires the keys to
     // regenerate the log's own steps.
-    if (log.at("max_game_plies").as_uint("max_game_plies", 32) != host.max_game_plies) {
+    const std::size_t logged_seats = log.at("seats").as_array("seats").size();
+    if (log.at("max_game_plies").as_uint("max_game_plies", 32) != host.game(logged_seats).max_game_plies) {
         reject("the log was played under a different ply cap");
     }
     // A logged agent restarts as the offered actor of the same identity.
@@ -444,7 +473,7 @@ void Match::analyze(const std::optional<std::size_t> position) {
     }
     // A fresh episode replayed to the snapshot: the live one cannot rewind.
     review_episode_ = std::make_shared<TurnEpisode>(
-        catalog_, static_cast<std::uint8_t>(settings_.seats.size()), host_.max_game_plies, setup_seed_,
+        catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies, setup_seed_,
         episode_seed_);
     for (const Json& step : steps_) {
         if (!step.at("forced").as_bool("forced") && step.at("history_index").as_uint("history_index") <= *position) {
@@ -842,8 +871,8 @@ std::string Match::state(
     member(out, "perspective", Json(perspective));
     member(out, "settings", settings_value());
     member(out, "seats", seats_value());
-    member(out, "conditions", host_.conditions);
-    member(out, "max_game_plies", Json(host_.max_game_plies));
+    member(out, "conditions", game().conditions);
+    member(out, "max_game_plies", Json(game().max_game_plies));
     raw_member(out, "board", board_json(episode_->view(perspective), catalog_, episode_->terminal()));
     raw_member(out, "choices", to_move ? choices_json(episode_->legal_choices(), episode_->world().state)
                                    : std::string("[]"));
@@ -873,14 +902,14 @@ Json Match::log_value(const std::optional<std::uint8_t> perspective, const doubl
         {"candidate_contract", Json(kStagedActionContract)},
         {"catalog", Json(Json::Object{
             {"contract", Json(catalog_.contract())}, {"payload_sha256", Json(catalog_.payload_sha256())}})},
-        {"max_game_plies", Json(host_.max_game_plies)},
+        {"max_game_plies", Json(game().max_game_plies)},
         {"seed_domains", Json(Json::Object{
             {"setup_seed", Json(kSetupSeedDomain)}, {"episode_seed", Json(kEpisodeSeedDomain)}})},
     });
     const Json settings = settings_value();
     for (const auto& [key, value] : settings.as_object("settings")) log.set(key, value);
     log.set("seats", seats_value());
-    log.set("conditions", host_.conditions);
+    log.set("conditions", game().conditions);
     log.set("pauses", Json(pauses_));
     log.set("steps", std::move(steps));
     log.set("pending_elapsed_ms", episode_->is_terminal() ? Json() : Json(clock_.used_ms(now_ms)));
@@ -1011,17 +1040,31 @@ Json archive_records(const Json::Array& summaries) {
                 humans = static_cast<SeatMask>(humans | (1U << seat.at("seat").as_uint("seat", 3)));
             }
         }
+        // An identity seated more than once plays one game against the humans: it wins when any
+        // of its seats does and no human does.
+        std::vector<std::pair<const Json*, SeatMask>> identities;
         for (const Json& seat : seats) {
             if (seat.at("kind").as_string("kind") != "agent") continue;
-            Json& record = record_of(seat);
-            const auto index = seat.at("seat").as_uint("seat", 3);
+            const auto bit = static_cast<SeatMask>(1U << seat.at("seat").as_uint("seat", 3));
+            const std::string& identity = seat.at("identity").as_string("identity");
+            const auto known = std::find_if(identities.begin(), identities.end(), [&identity](const auto& entry) {
+                return entry.first->at("identity").as_string("identity") == identity;
+            });
+            if (known == identities.end()) {
+                identities.emplace_back(&seat, bit);
+            } else {
+                known->second = static_cast<SeatMask>(known->second | bit);
+            }
+        }
+        for (const auto& [first, own] : identities) {
+            Json& record = record_of(*first);
             if (result.is_null()) {
                 bump(record, "unfinished");
             } else if (!summary.at("ordinary").as_bool("ordinary")) {
                 bump(record, "other_finished");
-            } else if (contains(winners, index) && (winners & humans) == 0) {
+            } else if ((winners & own) != 0 && (winners & humans) == 0) {
                 bump(record, "agent_wins");
-            } else if (!contains(winners, index) && (winners & humans) != 0) {
+            } else if ((winners & own) == 0 && (winners & humans) != 0) {
                 bump(record, "human_wins");
             } else {
                 bump(record, "draws");

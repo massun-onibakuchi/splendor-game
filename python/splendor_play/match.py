@@ -30,14 +30,22 @@ def _now() -> float:
     return time.monotonic() * 1000.0
 
 
+def games_json(setup: MatchSetup) -> dict[str, dict[str, Any]]:
+    """The rules of each seat count `setup` offers, keyed by the count."""
+    return {
+        str(count): {"max_game_plies": rules.max_game_plies, "conditions": dict(rules.conditions)}
+        for count, rules in setup.games.items()
+    }
+
+
 def host_json(setup: MatchSetup) -> str:
-    """The native host description of `setup`: its log contract, rules and offered actors."""
+    """The native host description of `setup`: its log contract, games and offered actors."""
     return json.dumps({
         "log_contract": setup.log_contract,
-        "max_game_plies": setup.max_game_plies,
-        "conditions": dict(setup.conditions),
+        "games": games_json(setup),
         "actors": [
-            {"name": actor.label, "identity": actor.identity, "summary": actor.summary()}
+            {"name": actor.label, "identity": actor.identity, "summary": actor.summary(),
+             "player_counts": list(actor.player_counts)}
             for actor in setup.actors
         ],
     })
@@ -57,9 +65,10 @@ class Match:
         self._lock = threading.RLock()
         self._archive = archive
         offered = {actor.identity: actor for actor in setup.actors}
+        seats = native.seats()
         self._agents: dict[int, Agent] = {
-            seat: agents(offered[identity], seat)
-            for seat, (kind, identity) in enumerate(native.seats())
+            seat: agents(offered[identity], seat, len(seats))
+            for seat, (kind, identity) in enumerate(seats)
             if kind == "agent"
         }
         # Agent sessions initialize (model compilation, caches) before any clock runs; a
@@ -213,4 +222,4 @@ class Match:
             self._native.publish(job.id, report, work)
 
 
-__all__ = ["MATCH_LOG_SCHEMA", "Match", "host_json"]
+__all__ = ["MATCH_LOG_SCHEMA", "Match", "games_json", "host_json"]

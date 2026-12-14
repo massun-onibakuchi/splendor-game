@@ -25,13 +25,15 @@ files; the host does not know how an agent decides or what model it runs.
 
 ## Seats and agents
 
-A match has two to four seats; seat 0 starts. The board's request names each seat:
-`{kind: "human"}` or `{kind: "agent", actor, ponder}`, where `actor` is an offered actor's
-name. The host resolves it to the actor's stable `identity` (game IDs carry it; archives
-group results by it) and logged summary. Each seat's name is unique within the match: a
-human is "Human" and an agent its actor's name, and a name several seats would share is
-numbered in seat order ("Human 1", "Human 2"; "A #1", "A #2"). Logs, exports and the board
-name seats by it.
+A match has two to four seats; seat 0 starts. A host offers matches of the seat counts it
+has rules for: each count's ply cap and the conditions its logs keep (a composer's search
+configuration, for example). The board's request names each seat: `{kind: "human"}` or
+`{kind: "agent", actor, ponder}`, where `actor` is an offered actor's name. An offered actor
+plays only its listed seat counts. The host resolves it to the actor's stable `identity`
+(game IDs carry it; archives group results by it) and logged summary. Each seat's name is
+unique within the match: a human is "Human" and an agent its actor's name, and a name several
+seats would share is numbered in seat order ("Human 1", "Human 2"; "A #1", "A #2"). Logs,
+exports and the board name seats by it.
 
 [agents.py](../../python/splendor_play/agents.py) owns the agent protocol: an agent warms
 before any clock runs, and each job hands it read-only views of the job's decision and the
@@ -119,11 +121,13 @@ evidence.
 atomically at start and after each decision, pause, resume, finish or close, with board and
 clock aligned to the same pending decision. Never-started matches are absent. Listings come
 from the native summaries: each agent identity's record against human seats separates
-ordinary human/agent wins and draws from other finished and unfinished games; games
-without a human seat are listed but not counted.
+ordinary human/agent wins and draws from other finished and unfinished games; an identity
+seated more than once counts each game once, winning when any of its seats does and no
+human does. Games without a human seat are listed but not counted.
 
-Restart requires this log contract, the host's ply cap and offered actors for every logged
-agent identity. It replays non-forced keys and requires exactly the logged steps (every
+Restart requires this log contract, the ply cap of the host's rules for the log's seat count
+and offered actors for every logged agent identity. It replays non-forced keys and requires
+exactly the logged steps (every
 field but clocks and reports) before adopting logged clocks and reports. A logged result
 must equal the replayed terminal result, or a `timeout` loss at the pending decision of a
 seat that can lose on time. An archived log is read only after the replaced match has

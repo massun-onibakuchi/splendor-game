@@ -17,10 +17,16 @@ const Catalog& catalog() {
     return loaded;
 }
 
+// Two-seat games end at `max_game_plies`, larger tables after as many rounds. D plays duels only.
 MatchHost host(const std::uint32_t max_game_plies = 160) {
-    return MatchHost{"test-match-log", max_game_plies, Json::parse(R"({"search":"scripted"})"),
-                     {Actor{"A", "a-id", Json::parse(R"({"label":"A"})")},
-                      Actor{"B", "b-id", Json::parse(R"({"label":"B"})")}}};
+    MatchHost out{"test-match-log", {},
+                  {Actor{"A", "a-id", Json::parse(R"({"label":"A"})"), {2, 3, 4}},
+                   Actor{"B", "b-id", Json::parse(R"({"label":"B"})"), {2, 3, 4}},
+                   Actor{"D", "d-id", Json::parse(R"({"label":"D"})"), {2}}}};
+    for (std::uint8_t seats = 2; seats <= 4; ++seats) {
+        out.games[seats] = GameRules{max_game_plies / 2 * seats, Json::parse(R"({"search":"scripted"})")};
+    }
+    return out;
 }
 
 Json agent(const std::string& name, const bool ponder = false) {
@@ -30,11 +36,11 @@ Json agent(const std::string& name, const bool ponder = false) {
 Json human() { return Json::parse(R"({"kind":"human"})"); }
 
 MatchSettings settings(Json::Array seats, const std::string& time_control = R"({"kind":"turn","human_seconds":5,"agent_seconds":5,"timeout":"flag"})",
-                       const bool show_analysis = true) {
+                       const bool show_analysis = true, const MatchHost& offered = host()) {
     return parse_settings(Json(Json::Object{{"seats", Json(std::move(seats))},
                                             {"time_control", Json::parse(time_control)},
                                             {"show_analysis", show_analysis}, {"seed", "1234"}}),
-                          host());
+                          offered);
 }
 
 Json state(Match& match, const std::uint8_t perspective, const double now) {
@@ -72,6 +78,12 @@ TEST(MatchHost, SettingsSeatAnyKindsAtEverySupportedCount) {
     EXPECT_THROW(settings({human()}), std::invalid_argument);
     EXPECT_THROW(settings({human(), Json::parse(R"({"kind":"robot"})")}), std::invalid_argument);
     EXPECT_THROW(settings({human(), agent("unoffered")}), std::invalid_argument);
+    EXPECT_EQ(settings({human(), agent("D")}).seats[1].name, "D");
+    EXPECT_THROW(settings({human(), human(), agent("D")}), std::invalid_argument);
+    MatchHost duels = host();
+    duels.games.erase(3);
+    EXPECT_THROW(settings({human(), human(), human()}, R"({"kind":"bank","seconds":60})", true, duels),
+                 std::invalid_argument);
     EXPECT_THROW(settings({human(), agent("A")}, R"({"kind":"turn","human_seconds":0,"agent_seconds":5,"timeout":"flag"})"),
                  std::invalid_argument);
     EXPECT_THROW(Match(catalog(), host(), settings({human(), agent("A")},
@@ -130,7 +142,7 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     EXPECT_EQ(Json::parse(restored->archive_log(now)).at("steps"), log.at("steps"));
     EXPECT_THROW(Match::restore(catalog(), host(30), log, now), std::invalid_argument);
     MatchHost other = host(20);
-    other.actors.pop_back();
+    other.actors.erase(other.actors.begin() + 1);  // B
     EXPECT_THROW(Match::restore(catalog(), other, log, now), std::invalid_argument);
     Json forged = log;
     forged.as_object("log");
@@ -138,6 +150,30 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     steps.as_array("steps")[0].set("actor", Json(1));
     forged.set("steps", steps);
     EXPECT_THROW(Match::restore(catalog(), host(20), forged, now), std::invalid_argument);
+}
+
+// Each seat count plays to its own cap and logs its own conditions; its log restores only
+// under that count's rules.
+TEST(MatchHost, EachSeatCountPlaysUnderItsOwnRules) {
+    MatchHost tables = host(20);
+    tables.games[3].conditions = Json::parse(R"({"search":"table"})");
+    const MatchSettings three =
+        settings({agent("A"), agent("B"), agent("A")}, R"({"kind":"bank","seconds":60})", true, tables);
+    Match match(catalog(), tables, three, 1'700'000'000'000ULL);
+    match.start(0);
+    double now = 1;
+    while (match.status() == MatchStatus::Running) play_agent_first(match, now++);
+    const Json log = Json::parse(match.archive_log(now));
+    EXPECT_EQ(log.at("result").at("reason").as_string("reason"), "max_game_plies");
+    EXPECT_EQ(log.at("max_game_plies").as_uint("max_game_plies"), 30U);
+    EXPECT_EQ(log.at("conditions"), tables.games[3].conditions);
+    EXPECT_EQ(Match::restore(catalog(), tables, log, now)->status(), MatchStatus::Finished);
+    MatchHost recapped = tables;
+    recapped.games[3].max_game_plies = 33;
+    EXPECT_THROW(Match::restore(catalog(), recapped, log, now), std::invalid_argument);
+    MatchHost duels = tables;
+    duels.games.erase(3);
+    EXPECT_THROW(Match::restore(catalog(), duels, log, now), std::invalid_argument);
 }
 
 // Two humans share the board: each sees choices only from its own seat's perspective.
@@ -298,6 +334,18 @@ TEST(MatchHost, ArchiveCountsOrdinaryAgentResultsAgainstHumans) {
     ASSERT_EQ(records.as_array("records").size(), 1U);
     EXPECT_EQ(records.as_array("records")[0].at("agent_wins").as_uint("wins"), 1U);
     EXPECT_EQ(records.as_array("records")[0].at("other_finished").as_uint("other"), 1U);
+    // An actor seated twice plays one game against the human, whichever of its seats wins.
+    Match table(catalog(), host(), settings({human(), agent("A"), agent("A")}, R"({"kind":"bank","seconds":1})", false),
+                1'700'000'000'000ULL);
+    table.start(0);
+    static_cast<void>(table.state(0, std::nullopt, 5000));
+    Json shared = log_summary(Json::parse(table.archive_log(5000)), "test-match-log");
+    EXPECT_EQ(shared.at("result").at("winners").as_array("winners").size(), 2U);
+    shared.set("ordinary", Json(true));
+    const Json table_records = archive_records({shared});
+    ASSERT_EQ(table_records.as_array("records").size(), 1U);
+    EXPECT_EQ(table_records.as_array("records")[0].at("agent_wins").as_uint("wins"), 1U);
+    EXPECT_EQ(table_records.as_array("records")[0].at("draws").as_uint("draws"), 0U);
 }
 
 }  // namespace

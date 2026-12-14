@@ -5,6 +5,7 @@
 #include "splendor/replay.hpp"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,23 +29,35 @@ inline constexpr std::string_view kEpisodeSeedDomain = "match-episode";
 enum class SeatKind : std::uint8_t { Human, Agent };
 
 // An agent a host offers: `identity` is stable across names and paths (archives group results
-// by it) and `summary` is the actor's logged description.
+// by it), `summary` is the actor's logged description and `player_counts` the seat counts of
+// the games it plays.
 struct Actor {
     std::string name;
     std::string identity;
     Json summary;
+    std::vector<std::uint8_t> player_counts;
 };
 
-// What every match of one host shares: the actors it offers, and `conditions` logged
-// verbatim (an agent's search configuration, for example).
-struct MatchHost {
-    std::string log_contract;
+// The rules of one seat count's matches: the ply cap that ends them, and `conditions` their
+// logs keep verbatim (an agent's search configuration, for example).
+struct GameRules {
     std::uint32_t max_game_plies{};
     Json conditions;
-    std::vector<Actor> actors;
 };
 
-// `{log_contract, max_game_plies, conditions, actors: [{name, identity, summary}]}`.
+// What every match of one host shares: the actors it offers, and the rules of each seat count
+// it hosts.
+struct MatchHost {
+    std::string log_contract;
+    std::map<std::uint8_t, GameRules> games;
+    std::vector<Actor> actors;
+
+    // Throws for a seat count the host does not offer.
+    const GameRules& game(std::size_t seats) const;
+};
+
+// `{log_contract, games: {"<seat count>": {max_game_plies, conditions}}, actors: [{name,
+// identity, summary, player_counts}]}`.
 MatchHost parse_host(const Json& description);
 
 // One participant: a human, or an offered actor. A pondering agent runs while a human
@@ -160,6 +173,8 @@ private:
     void begin();
 
     std::uint64_t revision() const noexcept { return history_.size() - 1; }
+    // This match's seat count's rules.
+    const GameRules& game() const { return host_.game(settings_.seats.size()); }
     bool analysis_visible() const noexcept;
     bool concealed_actor(const State& state, std::uint8_t seat) const;
     Json visible_report(const Json& report, std::uint8_t perspective) const;

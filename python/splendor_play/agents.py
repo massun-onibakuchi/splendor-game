@@ -14,22 +14,30 @@ Publish = Callable[[str, int], None]
 class PlayerRef(Protocol):
     """One offered actor. `identity` is stable across labels and paths (for example a
     payload digest), made of `[A-Za-z0-9._-]`: game IDs carry it and archives group results
-    by it."""
+    by it. `player_counts` are the seat counts of the games it plays."""
 
     label: str
     identity: str
+    player_counts: Sequence[int]
 
     def summary(self) -> dict[str, Any]: ...
 
 
-class MatchSetup(Protocol):
-    """What every match of one host shares. `log_contract` is the name the composer persists
-    logs of `match.MATCH_LOG_SCHEMA` under (that name itself when it has no other);
-    `conditions` (an agent's search configuration, for example) is logged verbatim."""
+class GameRules(Protocol):
+    """One seat count's rules: the ply cap that ends its matches, and `conditions` (an agent's
+    search configuration, for example) that their logs keep verbatim."""
 
-    log_contract: str
     max_game_plies: int
     conditions: Mapping[str, Any]
+
+
+class MatchSetup(Protocol):
+    """What every match of one host shares. `log_contract` is the name the composer persists
+    logs of `match.MATCH_LOG_SCHEMA` under (that name itself when it has no other); `games`
+    holds the rules of each seat count the host offers."""
+
+    log_contract: str
+    games: Mapping[int, GameRules]
     actors: Sequence[PlayerRef]
 
 
@@ -93,9 +101,10 @@ class Agent(Protocol):
     def start(self, job: Job, episode: Episode, clock: Clock, now_ms: float) -> Thought: ...
 
 
-# An agent for an offered actor at a seat.
-AgentFactory = Callable[[PlayerRef, int], Agent]
+# An agent for an offered actor at a seat of a match of `player_count` seats.
+AgentFactory = Callable[[PlayerRef, int, int], Agent]
 
 __all__ = [
-    "Agent", "AgentFactory", "Job", "MatchSetup", "Move", "PlayerRef", "Publish", "Thought",
+    "Agent", "AgentFactory", "GameRules", "Job", "MatchSetup", "Move", "PlayerRef", "Publish",
+    "Thought",
 ]

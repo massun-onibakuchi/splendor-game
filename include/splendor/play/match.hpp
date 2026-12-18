@@ -155,7 +155,6 @@ private:
     Json clock_value(double now_ms) const;
     Json thinking_value(std::uint8_t perspective, double now_ms) const;
     const std::string& snapshot_json(std::uint8_t perspective, std::size_t position);
-    std::string result_value() const;
 
     void touch();
     void expire(double now_ms);

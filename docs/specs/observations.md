@@ -1,6 +1,6 @@
 ---
 title: Observations and Seat Knowledge
-description: One state type with seat knowledge, the observation map, the view boundary, and noninterference across hidden worlds.
+description: One state type with seat and public knowledge, the observation map and its encoding, the view boundary, and noninterference across hidden worlds.
 date: 2026-11-14
 status: active
 tags: [specs, game, data]
@@ -24,6 +24,18 @@ and temporaries are owned.
 
 `reveal` requires omniscience and exposes present identities, never future draws.
 Actual-world reveals are training-only; search may reveal worlds it sampled itself.
+
+`observe_public` moves every concealed identity, owners' included, to the unknowns: what
+spectators know. Every seat's knowledge of a world projects to the same public state.
+
+## Observation encoding `splendor-observation-v1`
+
+An [`Observation`](../../include/splendor/observation.hpp) is a pending decision as a seat
+or the public knows it, with its ply cap; finished games have none. Its fixed-width bytes
+(`kObservationFields`, a numpy dtype in Python) and its JSON are canonical: one encoding per
+observation. Decoding treats input as untrusted and accepts exactly a valid decision whose
+knowledge is its observer's. A decoded seat observation is that seat's `PlayerView` and, for
+the actor, yields the episode's legal choices in key order.
 
 ## Noninterference
 

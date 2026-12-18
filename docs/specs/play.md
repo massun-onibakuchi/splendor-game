@@ -1,6 +1,6 @@
 ---
 title: Practical Play
-description: One native match host for seats of any kind, its agent schedule, clocks, log, archive, restart and loopback server.
+description: One native match host for humans and agents on a local board or in the browser, its agent schedule, clocks, log, archive, restart and loopback server.
 date: 2026-11-14
 status: active
 tags: [specs, game, play]
@@ -11,8 +11,10 @@ tags: [specs, game, play]
 ## Scope
 
 [`splendor::play::Match`](../../include/splendor/play/match.hpp) owns match logic and
-rendering. Python and WebAssembly supply clocks, run jobs, persist logs and serve
-boards. Python depends only on `splendor_game` and the standard library.
+rendering for human play on a local board or in the browser. Python and WebAssembly supply
+clocks, run jobs, persist logs and serve boards. The Python driver and its loopback server
+are a local development host; arena referees use the engine itself ([arena](arena.md)).
+Python depends only on `splendor_game` and the standard library.
 
 ## Seats and agents
 

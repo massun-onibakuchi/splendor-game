@@ -37,14 +37,6 @@ std::span<const T> head(const std::array<T, N>& values, const std::size_t count)
     return {values.data(), count};
 }
 
-std::vector<std::uint8_t> seats_of(const SeatMask mask, const std::uint8_t player_count) {
-    std::vector<std::uint8_t> seats;
-    for (std::uint8_t seat = 0; seat < player_count; ++seat) {
-        if (contains(mask, seat)) seats.push_back(seat);
-    }
-    return seats;
-}
-
 // Format positive counts, or “nothing”.
 template <typename T>
 std::string token_list(const std::array<T, kTokenColorCount>& counts, const int sign = 1) {
@@ -104,7 +96,7 @@ std::string board_json(
             + ",\"noble_count\":" + json(player.noble_count)
             + ",\"reserves\":" + rendered + "]}";
     }
-    out += "],\"terminal\":" + (terminal ? result_json(match_result(*terminal)) : std::string("null"));
+    out += "],\"terminal\":" + (terminal ? match_result_json(match_result(*terminal)).dump() : std::string("null"));
     return out + '}';
 }
 
@@ -155,14 +147,6 @@ std::string token_takes_json(const Decision& decision) {
     std::vector<detail::TokenCounts> takes;
     detail::token_takes(decision.state, takes);
     return json(takes);
-}
-
-std::string result_json(const MatchResult& result) {
-    return "{\"reason\":\"" + std::string(match_termination_name(result.reason))
-        + "\",\"winners\":" + json(seats_of(result.winners, result.player_count))
-        + ",\"final_prestige\":" + json(head(result.final_prestige, result.player_count))
-        + ",\"purchased_cards\":" + json(head(result.purchased_cards, result.player_count))
-        + ",\"timed_out_seat\":" + json(result.timed_out_seat) + '}';
 }
 
 std::string catalog_json(const Catalog& catalog) {

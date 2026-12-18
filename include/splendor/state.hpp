@@ -223,11 +223,6 @@ struct TierCounts {
 };
 TierCounts tier_counts(const State& state, const Catalog& catalog);
 
-namespace detail {
-// No market gap with a nonempty deck, and no unresolved blind draw for the actor.
-ValidationResult validate_resolved_draws(const State& state, const Catalog& catalog);
-}  // namespace detail
-
 bool knows_own_reserves(const State& state, std::uint8_t seat) noexcept;
 
 bool omniscient(const State& state) noexcept;
@@ -237,5 +232,11 @@ bool observed_by(const State& state, std::uint8_t observer) noexcept;
 
 // Move others' concealed IDs to unknowns. Reject missing own identities.
 State observe(const State& state, std::uint8_t observer);
+
+// Equivalent to observe_public(state) == state: no concealed reserve carries its ID.
+bool observed_publicly(const State& state) noexcept;
+
+// Move every concealed ID, owners' included, to unknowns: what spectators know.
+State observe_public(const State& state);
 
 }  // namespace splendor

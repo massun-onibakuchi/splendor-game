@@ -373,7 +373,7 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
     pauses_ = log.at("pauses").as_uint("pauses");
     const Json& result = log.at("result");
     if (episode_->is_terminal()) {
-        const Json final_result = Json::parse(result_value());
+        const Json final_result = match_result_json(match_result(*episode_->terminal()));
         if (!result.is_null() && !(result == final_result)) reject("the log's result is not its replayed game's");
         status_ = MatchStatus::Finished;
         result_ = final_result;
@@ -393,7 +393,7 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
     if (!result.is_null()) {
         // The reconstructed clock must prove a pending timeout.
         const std::optional<MatchResult> timeout = episode_->adjudicate_timeout(clock_, now_ms);
-        const Json expected = timeout ? Json::parse(play::result_json(*timeout)) : Json();
+        const Json expected = timeout ? match_result_json(*timeout) : Json();
         if (!timeout || !(result == expected)) reject("the log's result is not its replayed game's");
         status_ = MatchStatus::Finished;
         result_ = expected;
@@ -592,7 +592,7 @@ void Match::expire(const double now_ms) {
     halt();
     clock_.stop(now_ms);
     status_ = MatchStatus::Finished;
-    result_ = Json::parse(play::result_json(*result));
+    result_ = match_result_json(*result);
     touch();
 }
 
@@ -614,7 +614,7 @@ void Match::advance(const double now_ms) {
         halt();
         clock_.stop(now_ms);
         status_ = MatchStatus::Finished;
-        result_ = Json::parse(result_value());
+        result_ = match_result_json(match_result(*episode_->terminal()));
         touch();
         return;
     }
@@ -704,10 +704,6 @@ void Match::record(
         }));
     }
     history_.push_back(Snapshot{episode_->world(), episode_->terminal()});
-}
-
-std::string Match::result_value() const {
-    return play::result_json(match_result(*episode_->terminal()));
 }
 
 // Views

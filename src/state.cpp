@@ -96,25 +96,24 @@ bool omniscient(const State& state) noexcept {
     return true;
 }
 
-bool observed_by(const State& state, const std::uint8_t observer) noexcept {
-    if (observer >= state.player_count || !knows_own_reserves(state, observer)) return false;
+namespace {
+
+// Whether a seat other than `keeper` carries a concealed identity.
+bool others_identify_concealed(const State& state, const std::optional<std::uint8_t> keeper) noexcept {
     for (std::uint8_t seat = 0; seat < state.player_count; ++seat) {
-        if (seat == observer) continue;
+        if (seat == keeper) continue;
         for (const auto& reserve : state.players[seat].reserves) {
-            if (reserve && reserve->concealed && reserve->card_id) return false;
+            if (reserve && reserve->concealed && reserve->card_id) return true;
         }
     }
-    return true;
+    return false;
 }
 
-State observe(const State& state, const std::uint8_t observer) {
-    if (observer >= state.player_count) throw std::invalid_argument("observer seat is out of range");
-    if (!knows_own_reserves(state, observer)) {
-        throw std::invalid_argument("state does not carry the observer's own reserve identities");
-    }
+// Moves every concealed identity but `keeper`'s to the unknowns.
+State conceal(const State& state, const std::optional<std::uint8_t> keeper) {
     State view = state;
     for (std::uint8_t seat = 0; seat < state.player_count; ++seat) {
-        if (seat == observer) continue;
+        if (seat == keeper) continue;
         for (auto& reserve : view.players[seat].reserves) {
             if (!reserve || !reserve->concealed || !reserve->card_id) continue;
             view.unknown_card_ids.insert(*reserve->card_id);
@@ -123,6 +122,27 @@ State observe(const State& state, const std::uint8_t observer) {
     }
     return view;
 }
+
+}  // namespace
+
+bool observed_by(const State& state, const std::uint8_t observer) noexcept {
+    return observer < state.player_count && knows_own_reserves(state, observer)
+        && !others_identify_concealed(state, observer);
+}
+
+State observe(const State& state, const std::uint8_t observer) {
+    if (observer >= state.player_count) throw std::invalid_argument("observer seat is out of range");
+    if (!knows_own_reserves(state, observer)) {
+        throw std::invalid_argument("state does not carry the observer's own reserve identities");
+    }
+    return conceal(state, observer);
+}
+
+bool observed_publicly(const State& state) noexcept {
+    return !others_identify_concealed(state, std::nullopt);
+}
+
+State observe_public(const State& state) { return conceal(state, std::nullopt); }
 
 ValidationResult validate_state(
     const State& state,
@@ -265,15 +285,12 @@ ValidationResult validate_state(
     return ValidationResult{true, {}};
 }
 
-ValidationResult detail::validate_resolved_draws(const State& state, const Catalog& catalog) {
+ValidationResult detail::validate_resolved_refills(const State& state, const Catalog& catalog) {
     const TierCounts counts = tier_counts(state, catalog);
     for (std::size_t tier = 0; tier < kTierCount; ++tier) {
         if (counts.deck[tier] && market_gap(state, tier)) {
             return invalid("a market slot is vacant with no pending draw");
         }
-    }
-    if (!knows_own_reserves(state, state.current_player)) {
-        return invalid("the actor's blind reservation awaits its draw");
     }
     return ValidationResult{true, {}};
 }

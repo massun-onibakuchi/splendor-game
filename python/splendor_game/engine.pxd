@@ -38,16 +38,33 @@ cdef extern from "splendor/catalog.hpp" namespace "splendor":
         const string& contract()
         const string& payload_sha256()
 
+cdef extern from "splendor/turn.hpp" namespace "splendor":
+    cppclass NativeDecision "splendor::Decision":
+        pass
+    cppclass NativeTurnChoice "splendor::TurnChoice":
+        pass
+
+cdef extern from "splendor/observation.hpp" namespace "splendor":
+    cppclass NativeObservation "splendor::Observation":
+        NativeDecision decision
+        optional[uint8_t] observer
+        uint32_t max_game_plies
+        bint operator==(const NativeObservation&)
+
 cdef extern from "splendor/episode.hpp" namespace "splendor":
     cppclass NativeTurnEpisode "splendor::TurnEpisode":
         NativeTurnEpisode(const NativeCatalog&, uint8_t, uint32_t, uint64_t, uint64_t) except +
         uint32_t max_game_plies()
         uint8_t player_count()
+        const NativeDecision& world()
+        const vector[NativeTurnChoice]& legal_choices()
         uint32_t game_ply()
         uint8_t current_player()
         uint64_t decision_seed() except +
         bint is_terminal()
         void select(size_t) except +
+        size_t decided()
+        NativeDecision decided_world(size_t) except +
 
 # One allowance per seat; kind is turn or bank.
 cdef TimeControl time_control(str kind, allowance_ms, forfeit_on_timeout=*) except *
@@ -64,6 +81,11 @@ cdef class Episode:
 cdef class Clock:
     cdef GameClock* _clock
     cdef object _owner
+
+# An observation keeps its catalog alive.
+cdef class Observation:
+    cdef NativeObservation _observation
+    cdef readonly Catalog catalog
 
 cdef Episode episode_view(const NativeTurnEpisode* episode, Catalog catalog, object owner)
 cdef Clock clock_view(const GameClock* clock, object owner)

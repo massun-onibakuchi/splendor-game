@@ -42,6 +42,9 @@ public:
 
     const Catalog& catalog() const noexcept { return catalog_; }
     std::uint32_t max_game_plies() const noexcept { return max_game_plies_; }
+    // Host-only: they fix the setup and every draw, so participants learn them from a finished record.
+    std::uint64_t setup_seed() const noexcept { return setup_seed_; }
+    std::uint64_t episode_seed() const noexcept { return seeds_.episode(); }
     std::uint8_t player_count() const noexcept { return decision_.state.player_count; }
     const Decision& world() const noexcept { return decision_; }
     PlayerView view(std::uint8_t observer) const { return splendor::observe(decision_, observer); }
@@ -65,8 +68,10 @@ public:
     std::vector<TurnTraceStep> drain_trace();
     void drain_trace(std::vector<TurnTraceStep>& out);
 
-    // Historical exposed decision from `observer`, and its chosen action.
+    // Exposed decisions in play order, the pending one numbered `decided()`: the world
+    // (host-only, like world()), as `observer` knew it, and the chosen action.
     std::size_t decided() const noexcept { return decided_choices_.size(); }
+    Decision decided_world(std::size_t index) const;
     PlayerView decided_view(std::size_t index, std::uint8_t observer) const;
     const TurnChoice& decided_choice(std::size_t index) const;
 
@@ -83,6 +88,7 @@ private:
 
     const Catalog& catalog_;
     std::uint32_t max_game_plies_;
+    std::uint64_t setup_seed_;
     detail::EpisodeSeeds seeds_;
     State initial_state_;
     Decision decision_;

@@ -14,6 +14,7 @@ TurnEpisode::TurnEpisode(
     const std::uint64_t episode_seed)
     : catalog_(catalog),
       max_game_plies_(max_game_plies),
+      setup_seed_(setup_seed),
       seeds_(episode_seed),
       initial_state_(initial_state(catalog_, player_count, max_game_plies, setup_seed)),
       decision_{initial_state_, DecisionPhase::Main} {
@@ -93,7 +94,7 @@ void TurnEpisode::drain_trace(std::vector<TurnTraceStep>& out) {
     trace_.swap(out);
 }
 
-PlayerView TurnEpisode::decided_view(const std::size_t index, const std::uint8_t observer) const {
+Decision TurnEpisode::decided_world(const std::size_t index) const {
     if (index >= decided_choices_.size()) {
         throw std::out_of_range("decided index is out of range");
     }
@@ -111,7 +112,11 @@ PlayerView TurnEpisode::decided_view(const std::size_t index, const std::uint8_t
             replay_->decision, replay_->choices, seeds_, max_game_plies_, catalog_);
         ++replay_->index;
     }
-    return splendor::observe(Decision(replay_->decision), observer);
+    return replay_->decision;
+}
+
+PlayerView TurnEpisode::decided_view(const std::size_t index, const std::uint8_t observer) const {
+    return splendor::observe(decided_world(index), observer);
 }
 
 const TurnChoice& TurnEpisode::decided_choice(const std::size_t index) const {

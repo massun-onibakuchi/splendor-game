@@ -91,10 +91,14 @@ Catalog Catalog::load(const std::filesystem::path& path) {
     if (!stream) throw std::runtime_error("failed to open catalog: " + path.string());
     const std::string bytes{
         std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+    return parse(bytes);
+}
+
+Catalog Catalog::parse(const std::string_view text) {
     Catalog result;
     Json catalog;
     try {
-        catalog = Json::parse(bytes);
+        catalog = Json::parse(text);
         catalog.closed({"cards", "catalog_contract", "color_order", "nobles"}, "catalog");
         parse_cards(catalog.at("cards"), result.cards_);
         parse_nobles(catalog.at("nobles"), result.nobles_);

@@ -1,4 +1,4 @@
-"""A live play host with deterministic scripted agents: no model, real native engine."""
+"""Live host with scripted agents."""
 
 from __future__ import annotations
 
@@ -15,8 +15,7 @@ from splendor_game import STANDARD_CATALOG, Clock, Episode
 from splendor_play import MATCH_LOG_SCHEMA, Archive, Job, Move, Publish, make_server
 
 MAX_GAME_PLIES = 160
-# A scripted search's slices: a move ends once its budget passes, a review or a ponder
-# once this many slices completed.
+# Moves end at the deadline; review and ponder end after this many slices.
 _SLICE_SECONDS = 0.005
 _MOVE_SECONDS = 0.05
 _SLICE_LIMIT = 40
@@ -47,8 +46,7 @@ class Setup:
 
 
 class _Thought:
-    """Selects the decision's first legal choice: at once when silent, else after a sliced,
-    reported 'search'."""
+    """Pick first choice, immediately or after scripted search."""
 
     def __init__(self, job: Job, keys: tuple[str, ...], reports: bool) -> None:
         self._job = job
@@ -96,7 +94,7 @@ SILENT = Actor("Silent @1", "silent-v1", reports=False)
 
 
 def _server(archive, static, max_game_plies: int):
-    """`max_game_plies` caps two-seat games; larger tables get the same rounds."""
+    """Preserve the two-seat cap in rounds for larger tables."""
     games = {count: Rules(max_game_plies * count // 2) for count in (2, 3, 4)}
     server = make_server(
         Setup((ACTOR, SILENT), games), ScriptedAgent, static=static,
@@ -134,7 +132,7 @@ def board_url(board_archive, board_static):
 
 @pytest.fixture(scope="session")
 def short_board_url(tmp_path_factory: pytest.TempPathFactory, board_static):
-    """A host whose games end at a short ply cap, so agent-only games finish quickly."""
+    """Short cap for agent-only tests."""
     server = _server(tmp_path_factory.mktemp("short-games"), board_static, 12)
     yield f"http://127.0.0.1:{server.server_address[1]}/"
     server.shutdown()

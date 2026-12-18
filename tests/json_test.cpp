@@ -11,7 +11,6 @@ namespace {
 
 using splendor::Json;
 
-// Logs and reports are stored as hosts wrote them: key order and exact integers survive.
 TEST(JsonText, ValuesDumpAsParsed) {
     const std::string text =
         R"({"z":18446744073709551615,"a":-9223372036854775808,"m":[true,null,0.5,"\u00e9\n"]})";
@@ -21,12 +20,11 @@ TEST(JsonText, ValuesDumpAsParsed) {
     EXPECT_EQ(Json::parse(value.dump()), value);
 }
 
-// Untrusted logs and requests: anything but one well-formed value is rejected.
 TEST(JsonText, MalformedTextIsRejected) {
     for (const char* text : {"", "{} {}", R"({"a":1,"a":2})", R"("\ud800")", "[1,]", "01", "nul"}) {
         EXPECT_THROW(static_cast<void>(Json::parse(text)), std::invalid_argument) << text;
     }
-    // Nesting is bounded, so a hostile log cannot exhaust the stack.
+    // Bound nesting to protect the parser stack.
     EXPECT_THROW(static_cast<void>(Json::parse(std::string(100'000, '[') + std::string(100'000, ']'))),
                  std::invalid_argument);
     EXPECT_NO_THROW(static_cast<void>(Json::parse(std::string(64, '[') + std::string(64, ']'))));
@@ -46,7 +44,6 @@ TEST(JsonText, CheckedReadsEnforceTheirContract) {
                  std::invalid_argument);
 }
 
-// A host that sets a comma-decimal numeric locale still reads and writes JSON numbers.
 TEST(JsonText, NumbersIgnoreTheProcessNumericLocale) {
     const std::string previous = std::setlocale(LC_NUMERIC, nullptr);
     if (!std::setlocale(LC_NUMERIC, "de_DE.UTF-8") && !std::setlocale(LC_NUMERIC, "fr_FR.UTF-8")) {

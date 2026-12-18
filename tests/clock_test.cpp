@@ -13,30 +13,28 @@ splendor::TimeControl bank(const std::uint64_t milliseconds) {
 
 }  // namespace
 
-// A turn's MAIN and CLEANUP share one game ply and one running use; a pause freezes it;
-// the next ply charges the whole turn to its seat's bank, never the other seat's.
+// MAIN and CLEANUP share charged time; pausing freezes it before bank debit.
 TEST(GameClockTest, BankChargesEachEndedTurnToItsSeat) {
     splendor::GameClock clock(bank(60'000));
     clock.run(0, 0, 1'000.0);
-    clock.stop(4'000.0);  // MAIN decided after 3 s
+    clock.stop(4'000.0);  // MAIN
     clock.run(0, 0, 9'000.0);
     EXPECT_EQ(clock.used_ms(10'000.0), 4'000);
     EXPECT_EQ(clock.limit_ms(), 60'000);
-    clock.stop(11'000.0);  // pause
+    clock.stop(11'000.0);  // Pause
     EXPECT_EQ(clock.remaining_ms(0, 50'000.0), 55'000);
     EXPECT_EQ(clock.remaining_ms(1, 50'000.0), 60'000);
 
     clock.run(1, 1, 12'000.0);
     EXPECT_EQ(clock.remaining_ms(0, 13'000.0), 55'000);
     EXPECT_EQ(clock.remaining_ms(1, 13'000.0), 59'000);
-    clock.run(0, 2, 22'000.0);  // seat 1's turn ran on until seat 0's began
+    clock.run(0, 2, 22'000.0);  // Switch from seat 1.
     EXPECT_EQ(clock.remaining_ms(1, 22'000.0), 50'000);
     EXPECT_EQ(clock.limit_ms(), 55'000);
     EXPECT_FALSE(clock.expired(76'999.0));
     EXPECT_TRUE(clock.expired(77'000.0));
 }
 
-// A turn allowance is fresh every turn; expiry is the turn's own overtime.
 TEST(GameClockTest, TurnAllowanceIsFreshEveryTurn) {
     splendor::GameClock clock({splendor::ClockKind::Turn, {120'000, 10'000}});
     clock.run(1, 0, 0.0);
@@ -66,15 +64,15 @@ TEST(GameClockTest, RenewalPreservesLoggedTimeButNeverRefillsABank) {
     EXPECT_EQ(timed.remaining_ms(0, 0), 100);
 }
 
-// Replaying logged turn-cumulative uses rebuilds the banks the live clock charged.
+// Replay turn-cumulative use to reconstruct live banks.
 TEST(GameClockTest, RecordedDecisionsRebuildTheBanks) {
     splendor::GameClock live(bank(60'000));
     live.run(0, 0, 0.0);
-    live.stop(2'500.0);  // MAIN logged at 2.5 s
+    live.stop(2'500.0);  // MAIN
     live.run(0, 0, 3'000.0);
-    live.stop(4'000.0);  // CLEANUP logged at 3.5 s
+    live.stop(4'000.0);  // CLEANUP
     live.run(1, 1, 4'000.0);
-    live.stop(9'000.0);  // logged at 5 s
+    live.stop(9'000.0);
     live.run(0, 2, 9'000.0);
     live.stop(9'000.0);
 

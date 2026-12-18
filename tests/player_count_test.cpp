@@ -27,7 +27,6 @@ TEST(PlayerCount, SetupFollowsEachSeatCountsSupplyAndNobles) {
         const auto nobles = static_cast<std::size_t>(std::count_if(
             state.noble_ids.begin(), state.noble_ids.end(), [](const auto& id) { return id.has_value(); }));
         EXPECT_EQ(nobles, visible_noble_count(players));
-        // One seed deals one layout; more seats reveal more of the same noble order.
         EXPECT_EQ(state.market_card_ids, two.market_card_ids);
         EXPECT_EQ(state.unknown_card_ids, two.unknown_card_ids);
         EXPECT_TRUE(std::equal(two.noble_ids.begin(), two.noble_ids.begin() + 3, state.noble_ids.begin()));
@@ -43,8 +42,7 @@ TEST(PlayerCount, SetupFollowsEachSeatCountsSupplyAndNobles) {
     EXPECT_FALSE(validate_state(seated_material, 100, catalog));
 }
 
-// Uniform playouts at three and four seats: every exposed decision and every seat's view
-// of it is valid, every seat decides, and the result follows the ranking law.
+// Uniform 3p/4p play checks every seat view, turn, and ranking.
 TEST(PlayerCount, MultiplayerGamesPlayToTheRankingLaw) {
     const Catalog catalog = load_catalog();
     for (const std::uint8_t players : {3, 4}) {
@@ -96,7 +94,7 @@ TEST(PlayerCount, SharedWinsSplitTheUtility) {
     state.players[2].purchased_cards = 1;
     const std::optional<TerminalFacts> terminal = terminal_facts(state, 100);
     ASSERT_TRUE(terminal);
-    EXPECT_EQ(terminal->winners, 0b011);  // fewer purchased cards break the prestige tie
+    EXPECT_EQ(terminal->winners, 0b011);  // Purchase tiebreak.
     EXPECT_FALSE(sole_winner(terminal->winners));
     EXPECT_EQ(terminal_utilities(*terminal), (std::array<double, kMaxPlayers>{0.25, 0.25, -0.5, 0.0}));
     EXPECT_EQ(seat_utilities(3, 0b100), (std::array<double, kMaxPlayers>{-0.5, -0.5, 1.0, 0.0}));

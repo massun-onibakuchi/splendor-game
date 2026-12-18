@@ -30,16 +30,12 @@ struct Noble {
     bool operator==(const Noble&) const = default;
 };
 
-// A card and noble catalog. Its identity is the contract name it declares and the SHA-256
-// of its RFC 8785 canonical payload (that name included), so a consumer pins the exact
-// catalog it plays by its digest. The engine's own standard catalog is `kCatalogContract`.
+// Identity: declared contract and SHA-256 of the RFC 8785 payload.
 class Catalog {
 public:
-    // Parses and validates a catalog of the standard shape: 90 cards and 10 nobles with
-    // dense IDs, tiers 1-3 and the five gem colours.
+    // Validates standard shape and dense IDs.
     static Catalog load(const std::filesystem::path& path);
 
-    // Inline: every rule, feature and search step looks cards up by id.
     const Card& card(const std::uint16_t id) const {
         if (id >= cards_.size()) [[unlikely]] throw_unknown_card();
         return cards_[id];
@@ -68,10 +64,9 @@ private:
     std::array<CardSet, kTierCount> tiers_{};
     std::array<Card, kCardCount> cards_{};
     std::array<Noble, kNobleCount> nobles_{};
-    // Each card's cost and identity in purchase-key layout, so a decision quotes every
-    // target from one word apiece (src/purchase_set.hpp).
+    // One packed cost/identity word per card (src/purchase_set.hpp).
     std::array<std::uint64_t, kCardCount> purchase_words_{};
-    // Intersect these five sets to find cards affordable without wildcards.
+    // Five sets for gold-free affordability.
     static constexpr unsigned kMaxBudget = kCardCount + gem_supply(kMaxPlayers);
     std::array<std::array<CardSet, kMaxBudget + 1>, kGemColorCount> within_budget_{};
     unsigned minimum_noble_bonuses_{};

@@ -1,5 +1,4 @@
-# Correctness-focused clang-tidy policy for the engine's C++.
-# Avoids formatting, naming, readability, and modernization checks so lint only blocks likely defects.
+# Defect checks only; no style lint.
 Checks: >
   -*,
   clang-analyzer-core.*,

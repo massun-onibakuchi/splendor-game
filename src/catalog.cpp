@@ -17,7 +17,6 @@
 namespace splendor {
 namespace {
 
-// A fixed-length array: a catalog row or a gem vector.
 const Json::Array& row(const Json& value, const std::size_t size, const char* what) {
     const Json::Array& items = value.as_array(what);
     if (items.size() != size) throw std::invalid_argument(std::string(what) + " has the wrong length");
@@ -76,8 +75,7 @@ void check_color_order(const Json& value) {
     }
 }
 
-// All nested values are arrays, integers or ASCII names. Only the root object
-// needs key ordering for the canonical digest; reuse the validated parse tree.
+// Only the root needs key sorting for RFC 8785.
 std::string canonical_catalog(Json& catalog) {
     auto& fields = catalog.as_object("catalog");
     std::sort(fields.begin(), fields.end(), [](const auto& a, const auto& b) {

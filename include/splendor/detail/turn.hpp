@@ -9,17 +9,12 @@
 #include <string>
 #include <vector>
 
-// Within-turn primitives of the staged-action turn. Each applies or enumerates exactly
-// one consequence of a turn, so every caller of a consequence shares its one
-// implementation.
 namespace splendor::detail {
 
 using TokenCounts = std::array<int, kTokenColorCount>;
 
-// One take's net token delta in gain/give normal form.
 using TokenDelta = std::array<std::int8_t, kTokenColorCount>;
 
-// The visible noble slots the supplied bonuses qualify for.
 inline SlotMask eligible_noble_mask(
     const State& state,
     const Catalog& catalog,
@@ -37,32 +32,26 @@ inline SlotMask eligible_noble_mask(
     return mask;
 }
 
-// Complete return vectors that bring the holding back to ten tokens, or one
-// empty vector when the take leaves no excess.
+// Exact overflow returns, or one empty return.
 void discard_variants(
     const PlayerState& player,
     const TokenCounts& take,
     std::vector<TokenCounts>& out);
 
-// Every official token take of the state's current actor before any return, written over
-// `takes`: three distinct available colours (all of them, never fewer, when fewer than
-// three are available), or two of one colour with at least four in the bank.
+// Official takes before returns (see staged-actions.md#game-rules).
 void token_takes(const State& state, std::vector<TokenCounts>& takes);
 
-// Moves `delta` between the bank and `seat`'s holding; token movement is always paired
-// with the bank, so conservation has one authority.
+// Transfers always pair the holding with the bank.
 void apply_token_delta(
     State& state,
     std::uint8_t seat,
     const std::array<std::int8_t, kTokenColorCount>& delta);
 
-// Moves `payment` from `seat`'s holding to the bank.
 void apply_payment(
     State& state,
     std::uint8_t seat,
     const std::array<std::uint8_t, kTokenColorCount>& payment);
 
-// Grants `seat` the noble of visible slot `chosen_slot`, when one is chosen.
 void claim_noble(
     State& state,
     const Catalog& catalog,
@@ -71,10 +60,7 @@ void claim_noble(
 
 std::optional<std::uint8_t> first_empty_reserve(const PlayerState& player);
 
-// Applies a primary effect for the state's current actor: its token movement, its
-// reservation or purchase, and the permanent bonus and prestige a purchase grants.
-// Returns the draw the primary owes: the vacated market slot of a tier that still has
-// cards, or the blind reservation awaiting its identity.
+// Applies the primary and returns its owed refill or blind draw.
 std::optional<OwedDraw> apply_primary_effect(
     State& state,
     const Catalog& catalog,
@@ -84,23 +70,19 @@ std::optional<OwedDraw> apply_primary_effect(
     const Catalog& catalog,
     TurnChoice choice);
 
-// Places the drawn card where the draw is owed -- the market slot, or the identity of
-// the actor's blind reservation -- and removes it from the unknown set in the same
-// step, so no observation sees one without the other.
+// Places the card and removes it from unknowns atomically.
 void place_draw(
     State& state,
     const Catalog& catalog,
     const OwedDraw& owed,
     std::uint16_t card_id);
 
-// End-of-turn adjudication: the endgame trigger, the ply, the one actor
-// transition, and the terminal facts they imply.
+// Adjudicate and advance actor once.
 std::optional<TerminalFacts> finish_turn_state(
     State& state,
     std::uint32_t max_game_plies);
 
-// How many joint cleanups the actor's holding allows, without building them, and, when
-// exactly one is legal, that forced cleanup's return and noble.
+// Counts cleanups without enumeration; returns the singleton if unique.
 struct CleanupSupport {
     std::size_t count{};
     std::array<std::uint8_t, kTokenColorCount> forced_return{};
@@ -108,9 +90,7 @@ struct CleanupSupport {
 };
 CleanupSupport cleanup_support(const State& state, const Catalog& catalog);
 
-// Fills `choices` with `decision_choices(decision)` for a decision already known valid,
-// such as one a transition produced: no validation is repeated. Choices already in
-// `choices` are overwritten in place, so a recycled set refills without allocating.
+// Refills reusable storage without revalidating an engine decision.
 void legal_choices(
     const Decision& decision,
     const Catalog& catalog,

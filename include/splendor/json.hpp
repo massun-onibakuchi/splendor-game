@@ -8,11 +8,7 @@
 #include <variant>
 #include <vector>
 
-// The one JSON value of the engine and everything built on it: catalogs, host requests,
-// logs and reports, and consumers' configurations. Objects keep their keys' insertion
-// order, so a value dumps as it was built or parsed. Integers stay exact (signed or
-// unsigned 64-bit); other numbers are doubles. Parsing is one pass over the text without
-// per-character allocation; anything but one complete value is rejected.
+// Insertion-ordered objects, exact 64-bit integers, doubles otherwise.
 namespace splendor {
 
 class Json {
@@ -38,7 +34,7 @@ public:
 
     static Json array() { return Json(Array{}); }
     static Json object() { return Json(Object{}); }
-    // Rejects anything but one complete JSON value (surrounding whitespace allowed).
+    // Exactly one value, with optional surrounding whitespace.
     static Json parse(std::string_view text);
 
     bool is_null() const noexcept { return value_.index() == 0; }
@@ -48,7 +44,7 @@ public:
     bool is_array() const noexcept { return std::holds_alternative<Array>(value_); }
     bool is_object() const noexcept { return std::holds_alternative<Object>(value_); }
 
-    // Checked reads: each throws `std::invalid_argument` naming `what` on a mismatch.
+    // Checked reads throw invalid_argument naming `what`.
     bool as_bool(std::string_view what) const;
     // An integer in [0, 2^bits), a positive one when `positive`.
     std::uint64_t as_uint(std::string_view what, unsigned bits = 64, bool positive = false) const;
@@ -65,7 +61,6 @@ public:
     const Json& at(std::string_view key) const;
     // Sets an object member, keeping its position when it exists.
     Json& set(std::string_view key, Json value);
-    // Appends to an array.
     void push(Json value);
     // An object whose keys are exactly `keys`, in any order; throws naming `what`.
     const Object& closed(std::initializer_list<std::string_view> keys, std::string_view what) const;

@@ -16,35 +16,23 @@
 #include <arm_neon.h>
 #endif
 
-// The take family of a MAIN decision as a selection of a static, key-ordered universe.
-//
-// A take is its gain/give normal form `(G, R)`: `G` is a sub-multiset of an official take
-// -- at most three distinct gem colours, or two of one -- and `R` a return of colours
-// outside `G`, gold allowed, with `|R| = max(0, held + |G| - 10)`. Which deltas a hand of
-// `held` tokens could take depends on `held` alone; whether one is legal now is a
-// conjunction of per-colour tests on the bank and the hand. So each hand size owns one
-// compile-time universe, sorted by choice key, and the legal subset under each factor of a
-// decision: the colours in the bank, the colours a double may take, and the held counts of
-// each group of three colours. A decision selects its takes by intersecting four rows: no
-// per-call enumeration, sort, per-colour branch or cache.
+// One static key-ordered gain/give universe per hand size. Intersect two bank
+// masks and two holding masks for legality; no enumeration or sort at runtime.
 namespace splendor::detail {
 namespace take_set {
 
-// The largest gain is three tokens, so a hand of at most seven never returns any: every
-// such hand shares the universe of seven.
+// At most seven held: no returns, same universe as seven.
 inline constexpr int kNoReturnHeld = kHoldLimit - kMaxTake;
-// The largest return: three tokens, from a hand of ten taking three.
 inline constexpr std::size_t kMostReturned = kHoldLimit - kNoReturnHeld;
 
-// A colour count array read as one word, colour `c` in byte lane `c`. Every lane test below
-// is exact for any byte value and never carries into another lane.
+// Byte lane c holds color c; lane tests never carry.
 inline constexpr std::uint64_t kLaneOnes = 0x0101010101010101ULL;
 inline constexpr std::uint64_t kLaneHighs = 0x80 * kLaneOnes;
 inline constexpr std::uint64_t kLaneLows = 0x7f * kLaneOnes;
 inline constexpr std::uint64_t kGemLanes = (std::uint64_t{1} << (8 * kGemColorCount)) - 1;
 static_assert(kTokenColorCount <= 8);
 
-// The loads never read beyond the six counts.
+// Never read past the six counts.
 inline std::uint64_t color_lanes(const std::array<std::uint8_t, kTokenColorCount>& counts) noexcept {
     if constexpr (std::endian::native == std::endian::little && kTokenColorCount == 6) {
         std::uint32_t low;
@@ -60,19 +48,17 @@ inline std::uint64_t color_lanes(const std::array<std::uint8_t, kTokenColorCount
     return lanes;
 }
 
-// The lanes holding at least `least` (1-127), as their high bits.
+// High bits of lanes ≥ least (1–127).
 constexpr std::uint64_t lanes_at_least(const std::uint64_t lanes, const std::uint64_t least) noexcept {
     return (((lanes & kLaneLows) + (0x80 - least) * kLaneOnes) | lanes) & kLaneHighs;
 }
 
-// Lane `c`'s high bit as bit `c`: one multiply moves each lane's bit to its own top-byte
-// position, and no two partial products meet.
+// Multiply packs lane c's high bit into bit c without overlaps.
 constexpr unsigned lane_mask(const std::uint64_t highs) noexcept {
     return static_cast<unsigned>(((highs >> 7) * 0x0102040810204080ULL) >> 56);
 }
 
-// Count a selected universe, at most five words. Baseline x86 binaries also
-// serve older CPUs: select the hardware instruction only when available.
+// Runtime dispatch preserves baseline x86 support.
 #if defined(__x86_64__) && !defined(__POPCNT__) && (defined(__GNUC__) || defined(__clang__))
 template <std::size_t Words>
 __attribute__((target("popcnt"))) std::size_t hardware_count(const std::uint64_t* bits) noexcept {
@@ -92,11 +78,7 @@ std::size_t count_bits(const std::array<std::uint64_t, Size>& bits) noexcept {
     return count;
 }
 
-// Visits, in ascending choice-key order, every net delta a hand of `held` (7-10) tokens
-// could take: each colour's digit runs `-1 < -2 < -3 < 0 < 1 < 2`, the byte order of its
-// key field, colour by colour as the key spells them. A branch never returns more than
-// the largest return; a leaf is kept when its return is exactly the overflow, and the
-// empty gain only at ten.
+// Visit key digits -1, -2, -3, 0, 1, 2 per color. Keep exact overflow returns; null only at ten.
 template <typename Visit>
 constexpr void visit_universe(
     const int held,
@@ -118,7 +100,6 @@ constexpr void visit_universe(
     }
     delta[color] = 0;
     visit_universe(held, delta, color + 1, gained, twice, returned, visit);
-    // Gold is never gained; a gain of two of one colour is that colour alone.
     if (color < kGemColorCount && !twice) {
         if (gained < kMaxTake) {
             delta[color] = 1;
@@ -140,22 +121,17 @@ consteval std::size_t universe_size(const int held) {
     return size;
 }
 
-// Held counts are tested three colours at a time: one row per group of the six.
 inline constexpr std::size_t kGroupColors = 3;
 inline constexpr std::size_t kGroups = kTokenColorCount / kGroupColors;
 static_assert(kGroups == 2 && kGroups * kGroupColors == kTokenColorCount);
 
-// The universe of a hand of `Held` tokens, in ascending choice-key order, and its legal
-// subset under each factor of a decision. An entry is legal exactly when every factor's
-// row holds it.
+// Entries are legal in the intersection of all factor rows.
 template <int Held>
 struct Universe {
     static constexpr std::size_t kSize = universe_size(Held);
     static constexpr std::size_t kWords = (kSize + 63) / 64;
     using Bits = std::array<std::uint64_t, kWords>;
-    // The hand returns at most `kClamp` tokens, so holding more of a colour limits nothing:
-    // a held count clamps to it and is one radix-`kRadix` digit of its group's state. A
-    // hand that never returns has no group state at all.
+    // Clamp held counts to maximum return; hands without returns need no group state.
     static constexpr std::size_t kClamp = Held - kNoReturnHeld;
     static constexpr std::size_t kRadix = kClamp + 1;
     static constexpr std::size_t kGroupStates = [] {
@@ -164,10 +140,7 @@ struct Universe {
         return states;
     }();
 
-    // Every group's state from the hand's colour lanes: clamp each lane, then one multiply
-    // by the digit weights `kRadix^2, kRadix, 1` leaves a group's radix-`kRadix` number,
-    // its first colour the lowest digit, in its last colour's lane. No product lane exceeds
-    // `kRadix^3 - 1`, so none carries into the next.
+    // Clamp lanes, then pack three radix digits by multiplication without carries.
     static constexpr std::array<std::size_t, kGroups> group_states(const std::uint64_t tokens) noexcept {
         static_assert(kClamp != 0 && kGroupStates <= 0x100);
         constexpr std::uint64_t weights = [] {
@@ -186,15 +159,11 @@ struct Universe {
     }
 
     std::array<TokenDelta, kSize> deltas{};
-    // `by_available[A]`, `A` the colours in the bank: every gain colour in `A`. A gain of
-    // one or two distinct colours that leaves the hand below ten is legal only as the
-    // official take of every available colour, its colours exactly `A`; and with no colour
-    // available there is no official take, so no gain: not even the null move.
+    // Partial gain below ten needs all available colors. Empty bank allows no take, even null.
     std::array<Bits, std::size_t{1} << kGemColorCount> by_available{};
-    // `by_plenty[P]`, `P` the colours with four in the bank: a gain of two of one colour
-    // only of a colour in `P`.
+    // Doubles require four in bank.
     std::array<Bits, std::size_t{1} << kGemColorCount> by_plenty{};
-    // `by_kept[g][s]`: no colour of group `g` returned beyond its held count in state `s`.
+    // Each group's returns stay within held counts.
     std::array<std::array<Bits, kGroupStates>, kGroups> by_kept{};
 };
 
@@ -203,18 +172,12 @@ consteval Universe<Held> build_universe() {
     using Table = Universe<Held>;
     using Bits = typename Table::Bits;
     Table table;
-    // One bitset per per-colour test, combined into the factor rows below.
     Bits all{};
-    // Gains of one or two distinct colours that leave the hand below ten.
     Bits partial{};
-    // `G[c] >= 1`.
     std::array<Bits, kGemColorCount> gains{};
-    // `G[c] == 2`.
     std::array<Bits, kGemColorCount> doubles{};
-    // `over[c][k]`: `R[c] > k`.
     std::array<std::array<Bits, kMostReturned>, kTokenColorCount> over{};
-    // The partial entry of each gain colour set, or `kSize`; partial gains never return,
-    // so a colour set has at most one.
+    // At most one partial entry per color set: partial gains never return.
     std::array<std::size_t, std::size_t{1} << kGemColorCount> partial_index{};
     partial_index.fill(Table::kSize);
     std::size_t index = 0;
@@ -253,7 +216,6 @@ consteval Universe<Held> build_universe() {
     const auto remove = [](Bits& row, const Bits& removed) {
         for (std::size_t word = 0; word < Table::kWords; ++word) row[word] &= ~removed[word];
     };
-    // `by_available[0]` stays empty.
     for (std::size_t set = 1; set < table.by_available.size(); ++set) {
         Bits& row = table.by_available[set];
         row = all;
@@ -289,18 +251,13 @@ consteval Universe<Held> build_universe() {
 template <int Held>
 inline constexpr Universe<Held> kUniverse = build_universe<Held>();
 
-// Per gain shape `(count of gains, returns per gain)`, summed:
-// seven: 10 triples, 5 doubles, 10 pairs and 5 singles, no returns;
-// eight: 10 triples x 3, 5 doubles, 10 pairs, 5 singles;
-// nine: 10 triples x 6, 5 doubles x 5, 10 pairs x 4, 5 singles;
-// ten: 10 triples x 10, 5 doubles x 15, 10 pairs x 10, 5 singles x 5, the null move.
+// Universe sizes sum gain shapes × return counts; at ten include null.
 static_assert(Universe<7>::kSize == 30);
 static_assert(Universe<8>::kSize == 50);
 static_assert(Universe<9>::kSize == 130);
 static_assert(Universe<10>::kSize == 301);
 
-// A selected delta constructs one complete 8-byte row. No zero-fill pass over the
-// destination precedes it. The three overflow universes need 481 prototypes (3.8 KB).
+// Prepacked 8-byte choices avoid destination zero-fill.
 template <int Held>
 inline constexpr auto kTakeRows = [] {
     std::array<TurnChoice, Universe<Held>::kSize> rows{};
@@ -309,9 +266,7 @@ inline constexpr auto kTakeRows = [] {
 }();
 inline constexpr std::size_t kMostWords = Universe<kHoldLimit>::kWords;
 
-// With no returns, the entire ordered suffix is fixed by the bank alone.
-// Store only the rows of realizable (plenty ⊆ available) pairs, shared by all
-// games and seats. A contiguous copy constructs those output rows exactly once.
+// Return-free rows share realizable bank combinations (plenty ⊆ available).
 struct BankSlice {
     std::uint16_t first{};
     std::uint8_t count{};
@@ -352,8 +307,7 @@ static_assert(kBankRows.size() < 65536);
 
 }  // namespace take_set
 
-// Take choices of the current actor at a stable MAIN decision. Empty exactly when
-// no gem colour is in the bank.
+// Empty only when the bank holds no gems.
 class TakeSet {
 public:
     explicit TakeSet(const State& state) {
@@ -395,8 +349,7 @@ public:
 
     std::size_t size() const noexcept { return size_; }
 
-    // The caller reserved space for the whole decision. Construct the suffix
-    // directly from the bank table or from the selected hand-dependent deltas.
+    // Caller reserved the entire decision; construct the take suffix directly.
     void append(std::vector<TurnChoice>& choices, SlotMask eligible) const {
         if (size_ == 0) return;
         const auto prefix = choices.size();
@@ -448,7 +401,7 @@ private:
 
     const TurnChoice* bank_rows_ = nullptr;
     const TurnChoice* rows_ = nullptr;
-    // Only the selected universe's first `words_` words are written or read.
+    // Only the first words_ lanes are initialized.
     std::array<std::uint64_t, take_set::kMostWords> bits_;
     std::size_t words_ = 0;
     std::size_t size_ = 0;

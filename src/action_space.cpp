@@ -48,8 +48,7 @@ void write_action_space(const std::span<const TurnChoice> choices, ActionSpace& 
         return row;
     };
 
-    // One row per MAIN intent. First appearances are dense even when payments
-    // interleave. CLEANUP keys instead run in contiguous blocks by return.
+    // MAIN intents can interleave; CLEANUP keys are contiguous by return.
     constexpr auto max_targets = 2 * kMarketSlotCount + kTierCount + kReserveSlotsPerPlayer;
     constexpr auto max_gains = (1U << kGemColorCount) + kGemColorCount;
     std::array<std::uint16_t, max_targets + max_gains> roots;
@@ -82,7 +81,6 @@ void write_action_space(const std::span<const TurnChoice> choices, ActionSpace& 
                 if (delta[c] > 0) gain[c] = delta[c];
                 if (delta[c] < 0) give[c] = -delta[c];
             }
-            // For a fixed hand, the gain fixes how many tokens must be returned.
             const bool overflow = give != Tokens{};
             if (fresh) roots[intent] = add(ActionKind::TakeCoin, kNoAction, overflow ? kNoAction : leaf, gain);
             if (overflow) add(ActionKind::Return, roots[intent], leaf, give);

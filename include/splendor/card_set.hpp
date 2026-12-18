@@ -11,8 +11,7 @@
 
 namespace splendor {
 
-// Membership in the catalog's dense ID space. Enumeration is always ascending,
-// including across the word boundary: chance draws index that order.
+// Chance ranks index ascending IDs across both words.
 class CardSet {
     static_assert(kCardCount > 64 && kCardCount <= 128);
     using Words = std::array<std::uint64_t, 2>;
@@ -23,7 +22,7 @@ public:
     const auto& words() const noexcept { return bits_; }
     std::size_t size() const noexcept { return std::popcount(bits_[0]) + std::popcount(bits_[1]); }
     bool empty() const noexcept { return (bits_[0] | bits_[1]) == 0; }
-    // The card at an ascending zero-based draw rank (rank < size()).
+    // Requires rank < size().
     std::uint16_t operator[](std::size_t rank) const noexcept {
         const auto low = static_cast<std::size_t>(std::popcount(bits_[0]));
         const bool high = rank >= low;

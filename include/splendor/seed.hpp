@@ -6,8 +6,7 @@
 
 namespace splendor {
 
-// The seed law: SHA-256 of the canonical `(kSeedContract, root, domain, coordinates)`
-// preimage. Every seed the engine consumes derives from it.
+// Hashes canonical (kSeedContract, root, domain, coordinates).
 std::uint64_t derive64(
     std::uint64_t root,
     std::string_view domain,

@@ -1,4 +1,4 @@
-"""Native Splendor game execution, legal choices and match clocks."""
+"""Native Splendor engine and clocks."""
 from .engine import (
     ACTION_KINDS, NO_ACTION,
     ACTION_FAMILIES, CATALOG_CONTRACT, CATALOG_SHA256, GAME_CONTRACTS, MAX_PLAYERS, MIN_PLAYERS,

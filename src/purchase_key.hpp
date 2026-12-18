@@ -2,9 +2,7 @@
 
 #include "splendor/catalog.hpp"
 
-// Purchase ordering: visible flag, six payment bytes (white first), tier-major
-// position, bonus colour, card ID. The catalog precomputes just cost and identity;
-// it need not know about a player's budget, a decision, or the SIMD quoter.
+// Key order: visible flag, payment bytes, tier-major position, bonus, ID.
 namespace splendor::detail::purchase_key {
 
 inline constexpr std::uint64_t kVisibleBuy = std::uint64_t{1} << 63;

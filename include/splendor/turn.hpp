@@ -15,19 +15,8 @@
 
 namespace splendor {
 
-// Canonical staged-action turn (`splendor-staged-action-v1`, docs/specs/staged-actions.md):
-//
-//   MAIN -> primary effect -> draw, when owed -> joint CLEANUP -> turn end
-//
-// MAIN commits one family-consistent primary effect; the draw is the public refill of
-// a vacated market slot or the private draw of a blind reservation, revealed to its
-// owner alone; CLEANUP is the complete return vector together with the turn's noble,
-// chosen after the actual draw. A decision with exactly one legal choice is applied
-// without a policy call. `action_tree` (splendor/action_tree.hpp) groups a decision's
-// choices into families, intents and parameters.
-// The draw a MAIN primary owes before its cleanup: the public refill of market slot
-// `slot` of `tier`, or the blind draw of `tier`'s top card into the actor's reserve
-// slot `slot`.
+// MAIN → primary → owed draw → CLEANUP → turn end (docs/specs/staged-actions.md).
+// Public refill or private blind draw, before cleanup unless ending.
 enum class DrawKind : std::uint8_t { Refill, BlindReserve };
 
 struct OwedDraw {
@@ -35,33 +24,19 @@ struct OwedDraw {
     std::uint8_t tier{};
     // A refill's market slot within the tier; a blind reservation's reserve slot.
     std::uint8_t slot{};
-    // The seat whose reservation the draw fills; unused by a refill. Named rather than
-    // read from the acting seat because the draw may resolve after the turn completed.
+    // Reserve owner: the turn may end before the draw resolves.
     std::uint8_t owner{};
     bool operator==(const OwedDraw&) const = default;
 };
 
-// A state at which the acting player chooses. A MAIN state is a stable turn
-// start. A CLEANUP state is the actor's post-primary, post-refill holding: it may
-// hold up to thirteen tokens and a target prestige whose endgame trigger is not
-// yet recorded, owes no draw, and offers more than one joint cleanup.
+// MAIN is stable; exposed CLEANUP has multiple choices and no owed draw.
 struct Decision {
     State state;
     DecisionPhase phase{DecisionPhase::Main};
     bool operator==(const Decision&) const = default;
 };
 
-// A seat's view of a decision: `observe(decision.state, observer)` with its phase.
-// Only `observe` and `reveal` construct one, so a boundary that takes a view (features,
-// evaluators, search roots, leaf policies, records, boards) cannot be handed knowledge its
-// observer lacks unless its caller chose `reveal`. The decision's actor need not be the
-// observer; an authoritative decision for the actor is one whose observer is the actor.
-//
-// A view of a decision its observer already sees whole (`observed_by`) refers to that
-// decision instead of copying it, so it must not outlive it. A view owns its decision
-// only when it hides another seat's concealed identities (the projection) or was
-// observed from a temporary (moved in). A holder that must outlive an lvalue source
-// keeps `decision()` by value.
+// Actor and observer may differ. Unprojected lvalues are borrowed; projections and temporaries are owned.
 class PlayerView {
 public:
     const Decision& decision() const noexcept { return owned_ ? *owned_ : *source_; }
@@ -90,8 +65,7 @@ private:
 PlayerView observe(const Decision& decision, std::uint8_t observer);
 PlayerView observe(Decision&& decision, std::uint8_t observer);
 
-// `observe` of the decision's own actor: the view every policy, evaluator and record
-// of that decision uses.
+// Use for actor-facing inputs.
 inline PlayerView observe_actor(const Decision& decision) {
     return observe(decision, decision.state.current_player);
 }
@@ -100,12 +74,7 @@ inline PlayerView observe_actor(Decision&& decision) {
     return observe(std::move(decision), actor);
 }
 
-// The actor's view of an omniscient decision with every seat's concealed identity kept:
-// the environment's ground truth about the present, never the deck order or a future
-// draw. It exists for a training-time critic that may condition on hidden state (a
-// centralized value baseline); no policy, evaluator, search root, record or board takes
-// one, so a caller of `reveal` must not inform any seat's play. Throws unless
-// `omniscient(decision.state)`.
+// Omniscient present state, training only for actual worlds. No future draws.
 PlayerView reveal(const Decision& decision);
 PlayerView reveal(Decision&& decision);
 
@@ -122,31 +91,24 @@ std::vector<TurnChoice> decision_choices(
 
 // A MAIN choice applied up to its draw.
 struct MainOutcome {
-    // After the primary effect; an owed market slot is still vacant, an owed blind
-    // reservation holds no identity yet.
+    // Before the owed draw fills its slot.
     State state;
-    // The draw still owed. An ending turn leaves a public refill undrawn (no terminal
-    // fact or seat's knowledge reads it) but still owes a blind reservation's draw: the
-    // owner's world must name the card, so `resolve_main` places it into the final state.
+    // Ending turns skip public refill but still resolve private draws.
     std::optional<OwedDraw> draw;
-    // The owed tier's unknown cards as `state` knows them, in ascending order, each
-    // equiprobable: the physical deck of a complete world, or the marginal law of a
-    // seat's view.
+    // Ascending, equiprobable tier unknowns: physical deck or the seat's marginal law.
     CardSet outcome_card_ids;
-    // How many joint cleanups follow; the set does not depend on the drawn card.
+    // Cleanup support never depends on the drawn card.
     std::size_t cleanup_count{};
-    // The only cleanup when `cleanup_count` is one, which no decision exposes.
+    // Singleton cleanup is not exposed.
     std::array<std::uint8_t, kTokenColorCount> forced_return{};
     std::optional<std::uint8_t> forced_noble;
-    // Set when the forced cleanup ends the game: the turn is adjudicated and `state` is
-    // final up to the owed draw.
+    // If forced cleanup ends play, state is final except for any owed draw.
     std::optional<TerminalFacts> terminal;
 
     bool awaiting_draw() const noexcept { return draw.has_value(); }
 };
 
-// The next decision after a completed step: the same actor's CLEANUP, or the next
-// actor's MAIN. With terminal facts, `decision.state` is the final, complete state.
+// Same actor's CLEANUP or next actor's MAIN; terminal carries the final state.
 struct TurnStep {
     Decision decision;
     std::optional<TerminalFacts> terminal;
@@ -159,10 +121,7 @@ MainOutcome apply_main(
     std::uint32_t max_game_plies,
     const Catalog& catalog);
 
-// Places `drawn_card`, required exactly when a draw is owed -- in the vacated market
-// slot, or as the identity of the blind reservation -- then exposes the CLEANUP
-// decision when several cleanups are legal, or applies the only one and completes
-// the turn. A consumed outcome lends its state to the step instead of copying it.
+// Supply a card exactly when owed. Resolve draw before exposing or applying cleanup.
 TurnStep resolve_main(
     const MainOutcome& outcome,
     std::optional<std::uint16_t> drawn_card,
@@ -174,8 +133,7 @@ TurnStep resolve_main(
     std::uint32_t max_game_plies,
     const Catalog& catalog);
 
-// `choice` must be one of `decision_choices(decision)` for this CLEANUP decision:
-// return, then the noble, then end-of-turn adjudication and one actor transition.
+// Requires a legal CLEANUP choice; return, claim, adjudicate, advance.
 TurnStep apply_cleanup(
     const Decision& decision,
     const TurnChoice& choice,

@@ -1,6 +1,5 @@
 # distutils: language = c++
-"""Game execution, legal choices and match clocks over `splendor::game`, with the
-`splendor::play` renderings a host shows."""
+"""Native game and clock bindings."""
 from libcpp.string cimport string
 from libcpp.vector cimport vector
 from libcpp.optional cimport optional
@@ -32,7 +31,6 @@ cdef extern from *:
                                            const std::vector<std::uint64_t>& coordinates) {
         return splendor::derive64(root, domain, coordinates);
     }
-    // Names of the native enum codes, indexed by code.
     static std::vector<std::string> splendor_phase_names() {
         return {std::string(splendor::decision_phase_name(splendor::DecisionPhase::Main)),
                 std::string(splendor::decision_phase_name(splendor::DecisionPhase::Cleanup))};
@@ -114,7 +112,6 @@ cdef extern from *:
     #include "splendor/episode.hpp"
     #include "splendor/choice_columns.hpp"
     #include "splendor/play/render.hpp"
-    // Presentation shims: keys and JSON renderings derive from the typed episode.
     static void splendor_choice_columns(const splendor::TurnEpisode& episode,
                                         splendor::ChoiceColumns& out) {
         splendor::write_choice_columns(episode.legal_choices(), out);
@@ -161,7 +158,6 @@ cdef extern from *:
     string splendor_choice_details(const NativeTurnEpisode&) except +
     string splendor_result(const NativeTurnEpisode&) except +
 
-# The seat counts a game may have; each count's rules are a game of their own.
 MIN_PLAYERS = kMinPlayers
 MAX_PLAYERS = kMaxPlayers
 GAME_CONTRACTS = {
@@ -173,24 +169,22 @@ STAGED_ACTION_CONTRACT = splendor_staged_contract().decode("ascii")
 SEED_CONTRACT = splendor_seed_contract().decode("ascii")
 CATALOG_SHA256 = splendor_catalog_sha256().decode("ascii")
 
-# The installed native package: headers, the shared library, the `SplendorGame` CMake
-# package and the standard catalog.
+# Installed CMake package prefix.
 NATIVE_PREFIX = Path(__file__).resolve().parent / "_core"
 STANDARD_CATALOG = NATIVE_PREFIX / "share/splendor-game/standard-catalog-v1/catalog.json"
 
-# Names of the codes in `choice_table` columns (`phase`, `family`, `primary`), by code.
+# Enum names indexed by column code.
 PHASES = tuple(name.decode("ascii") for name in splendor_phase_names())
 ACTION_FAMILIES = tuple(name.decode("ascii") for name in splendor_action_family_names())
 PRIMARY_FAMILIES = tuple(name.decode("ascii") for name in splendor_primary_family_names())
 ACTION_KINDS = tuple(name.decode("ascii") for name in splendor_action_kind_names())
 NO_ACTION = kNoAction
-# The value of an absent `choice_table` field.
 NO_FIELD = kNoChoiceField
 NO_CARD = kNoChoiceCard
 
 
 def derive64(root, str domain, coordinates=()):
-    """The native seed law: one derived uint64 seed per `(root, domain, coordinates)`."""
+    """Derive a uint64 seed from root, domain and coordinates."""
     cdef uint64_t seed = root
     cdef vector[uint64_t] native
     for coordinate in coordinates:
@@ -217,7 +211,7 @@ cdef TimeControl time_control(str kind, allowance_ms, forfeit_on_timeout=()) exc
 
 
 cdef object _column(const void* data, size_t count, str fmt, size_t itemsize, tuple shape):
-    """One native column copied into a typed, shaped memoryview."""
+    """Copy a column into a shaped buffer."""
     cdef bytearray storage = bytearray(count * itemsize)
     if count:
         memcpy(<char*>storage, data, count * itemsize)
@@ -231,8 +225,7 @@ cdef int _require_owned(Episode episode) except -1:
 
 
 cdef class Catalog:
-    """An immutable card and noble catalog, shared by any number of episodes. Any catalog
-    of the standard shape loads; pin the one you play by `payload_sha256`."""
+    """Immutable catalog; pin its payload_sha256."""
 
     def __cinit__(self, path):
         self._catalog = splendor_load_catalog(str(path).encode("utf-8"))
@@ -242,26 +235,22 @@ cdef class Catalog:
 
     @staticmethod
     def standard():
-        """The standard catalog shipped with this package."""
+        """Shipped standard catalog."""
         return Catalog(STANDARD_CATALOG)
 
     @property
     def contract(self):
-        """The contract name the catalog declares."""
+        """Declared contract name."""
         return self._catalog.contract().decode("ascii")
 
     @property
     def payload_sha256(self):
-        """SHA-256 of the catalog's canonical payload: its identity."""
+        """Canonical payload digest."""
         return self._catalog.payload_sha256().decode("ascii")
 
 
 cdef class Episode:
-    """One game on the canonical staged-action turn.
-
-    Only decisions with more than one legal choice are exposed; forced decisions, owed
-    draws and turn completion are applied natively. The episode keeps its catalog alive.
-    """
+    """Owns its catalog; resolves chance and forced choices natively."""
 
     def __init__(self, Catalog catalog not None, uint8_t player_count, uint32_t max_game_plies,
                  uint64_t setup_seed, uint64_t episode_seed):
@@ -294,24 +283,18 @@ cdef class Episode:
         return self._episode.current_player()
 
     def decision_seed(self):
-        """The acting seat's seed for this decision under the native seed law."""
+        """Acting seat's decision seed."""
         return self._episode.decision_seed()
 
     def choice_count(self):
         return splendor_choice_count(self._episode[0])
 
     def choices(self):
-        """The legal choices' keys, in choice order."""
+        """Legal keys in choice order."""
         return tuple(key.decode("ascii") for key in splendor_choice_keys(self._episode[0]))
 
     def choice_table(self):
-        """The legal choices as typed columns in choice order (`splendor/choice_columns.hpp`).
-
-        Scalar columns have one row per choice; `token_delta`, `payment` and `returned`
-        are `(rows, 6)`. Absent fields hold `NO_FIELD` (`card`: `NO_CARD`). Every column
-        is a typed buffer: `numpy.asarray` wraps it without copying, `tolist()` reads it.
-        A finished episode has no decision and raises `ValueError`.
-        """
+        """Typed choice-order buffers; token vectors are (rows, 6), absent fields use NO_FIELD/NO_CARD. Raises at terminal."""
         if self._episode.is_terminal():
             raise ValueError("a finished episode has no decision")
         cdef ChoiceColumns columns
@@ -336,14 +319,7 @@ cdef class Episode:
         }
 
     def action_space(self):
-        """Legal factors of the current decision as typed columns.
-
-        Start with rows where parent == NO_ACTION. Read ACTION_KINDS[kind],
-        six unsigned token counts, card, tier and noble_slot. A missing card
-        (NO_CARD) on a reserve means a blind draw. If choice == NO_ACTION,
-        continue with rows whose parent is the selected row. Otherwise pass
-        choice to select_index. Never carry a row across decisions or draws.
-        """
+        """Follow parent from NO_ACTION; terminal rows select by choice index. Rows expire on selection. NO_CARD on a reserve means blind."""
         if self._episode.is_terminal():
             raise ValueError("a finished episode has no decision")
         cdef ActionSpace space
@@ -363,30 +339,29 @@ cdef class Episode:
         return bool(self._episode.is_terminal())
 
     def terminal(self):
-        """The finished game's result as JSON text."""
+        """Terminal result as JSON."""
         return splendor_result(self._episode[0]).decode("ascii")
 
     def select(self, str action_key):
-        """Apply the legal choice with this key; any other key is rejected unchanged."""
+        """Reject invalid keys without mutation."""
         _require_owned(self)
         splendor_select_key(self._episode[0], action_key.encode("ascii"))
 
     def select_index(self, size_t index):
-        """Apply the legal choice at this position of choice order."""
+        """Select by legal choice index."""
         _require_owned(self)
         self._episode.select(index)
 
     def observe(self, uint8_t observer):
-        """The current decision as `observer` sees it, as JSON text."""
+        """Seat-projected board JSON."""
         return splendor_observe(self._episode[0], observer).decode("ascii")
 
     def choice_details(self):
-        """The legal choices as JSON text, public referents resolved, in key order."""
+        """Rendered legal choices in key order."""
         return splendor_choice_details(self._episode[0]).decode("ascii")
 
 cdef class Clock:
-    """One match's native clock (`splendor::GameClock`): `kind` `turn` or `bank`, one
-    allowance in milliseconds per seat. Times are the caller's monotonic milliseconds."""
+    """Turn or bank clock; one allowance per seat. Caller supplies monotonic milliseconds."""
 
     def __init__(self, str kind, allowance_ms, forfeit_on_timeout=()):
         if self._clock != NULL:
@@ -408,7 +383,7 @@ cdef class Clock:
         self._clock.stop(now_ms)
 
     def record(self, uint8_t seat, uint32_t game_ply, uint64_t used_ms):
-        """Adopt a logged decision's turn-cumulative use while stopped."""
+        """Restore stopped turn-cumulative use."""
         if self._owner is not None:
             raise ValueError("a view of a host's clock cannot change it")
         self._clock.record(seat, game_ply, used_ms)

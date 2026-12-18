@@ -19,9 +19,7 @@ namespace {
 
 using namespace splendor;
 
-// The seed law by its definition: the first eight bytes, big-endian, of SHA-256 over the
-// RFC 8785 object {contract, coordinates (decimal strings), domain, root (decimal string)},
-// hashed byte-wise through the streaming path rather than the cached first block.
+// Independent streaming oracle for the canonical seed preimage and big-endian truncation.
 std::uint64_t reference_derive64(
     const std::uint64_t root, const std::string& domain, const std::vector<std::uint64_t>& coordinates) {
     std::string preimage = "{\"contract\":\"" + std::string(kSeedContract) + "\",\"coordinates\":[";
@@ -42,7 +40,7 @@ TEST(CatalogSeedStateTest, TheSeedLawIsItsDefinitionForEveryShapeOfInput) {
              {UINT64_MAX, "x", {}},
              {7, "draw", {UINT64_MAX, 3, 0}},
              {123456789, std::string(90, 'd'), {1, 2, 3, 4, 5, 6, 7, 8}}}) {
-        // Twice: the second derivation reads the cached first block.
+        // Second call hits the first-block cache.
         for (int pass = 0; pass < 2; ++pass) {
             EXPECT_EQ(derive64(root, domain, coordinates), reference_derive64(root, domain, coordinates))
                 << domain;
@@ -76,7 +74,6 @@ TEST(CatalogSeedStateTest, ACatalogIsIdentifiedByItsDeclaredContractAndPayload) 
     EXPECT_EQ(catalog.card_ids_for_tier(2).size(), 30U);
     EXPECT_EQ(catalog.card_ids_for_tier(3).size(), 20U);
 
-    // The same cards under another declared name are another catalog.
     std::ifstream source(SPLENDOR_GAME_CATALOG, std::ios::binary);
     std::string bytes{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
     const std::string standard = "\"catalog_contract\":\"" + std::string(kCatalogContract) + "\"";

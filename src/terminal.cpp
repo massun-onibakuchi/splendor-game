@@ -22,7 +22,6 @@ std::optional<TerminalFacts> terminal_facts(
         facts.purchased_cards[seat] = state.players[seat].purchased_cards;
     }
     if (facts.reason == TerminalReason::MaxGamePlies) return facts;
-    // Greatest prestige, then fewest purchased cards; whoever remains shares the win.
     std::size_t best = 0;
     for (std::size_t seat = 1; seat < state.player_count; ++seat) {
         if (facts.final_prestige[seat] > facts.final_prestige[best]
@@ -50,7 +49,6 @@ std::optional<std::uint8_t> sole_winner(const SeatMask winners) noexcept {
 std::array<double, kMaxPlayers> seat_utilities(const std::uint8_t player_count, const SeatMask winners) {
     if (!supported_player_count(player_count)) throw std::invalid_argument("player count is unsupported");
     const double seats = static_cast<double>(player_count);
-    // No winner is a tie of every seat.
     const SeatMask sharing = winners == 0 ? static_cast<SeatMask>((1U << player_count) - 1) : winners;
     std::size_t count = 0;
     for (std::size_t seat = 0; seat < player_count; ++seat) count += contains(sharing, seat) ? 1 : 0;

@@ -10,7 +10,6 @@
 namespace splendor {
 namespace {
 
-// The source zone a family's key names.
 std::string_view zone_name(const PrimaryFamily family) {
     switch (family) {
         case PrimaryFamily::ReserveVisible:
@@ -23,8 +22,7 @@ std::string_view zone_name(const PrimaryFamily family) {
     return {};
 }
 
-// Formats one key on the stack, so a key costs one append. The capacity holds the
-// longest key any primary's field values can spell.
+// Format the longest possible key on stack for one append.
 class KeyWriter {
 public:
     void text(const std::string_view value) {

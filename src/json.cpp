@@ -22,8 +22,7 @@ namespace {
     throw std::invalid_argument(std::string(what) + " must be " + expected);
 }
 
-// JSON numbers read and write with a period whatever the process's `LC_NUMERIC`: the
-// calling thread uses the C numeric locale for the scope.
+// Scope C numeric locale to the calling thread.
 class CNumericScope {
 public:
     CNumericScope() : previous_(uselocale(c_numeric())) {}
@@ -168,7 +167,7 @@ private:
         expect('"');
         std::string out;
         for (;;) {
-            // Copy each run of plain characters at once; only escapes go byte by byte.
+            // Copy runs of unescaped bytes in bulk.
             const std::size_t run = at_;
             while (at_ < text_.size()) {
                 const auto c = static_cast<unsigned char>(text_[at_]);
@@ -243,8 +242,7 @@ private:
                 if (std::from_chars(first, last, value).ec == std::errc{}) return Json(value);
             }
         }
-        // `strtod` rather than floating `from_chars`, which older macOS deployment targets
-        // lack; a literal is copied only to terminate it, on the stack when it is short.
+        // Older macOS lacks floating from_chars. NUL-terminate short literals on stack for strtod.
         const std::size_t size = static_cast<std::size_t>(last - first);
         char stack[64];
         std::string heap;
@@ -403,7 +401,7 @@ void Json::dump_to(std::string& out) const {
             } else if constexpr (std::is_same_v<T, std::int64_t> || std::is_same_v<T, std::uint64_t>) {
                 out += std::to_string(value);
             } else if constexpr (std::is_same_v<T, double>) {
-                // The shortest of 15-17 significant digits that reads back exactly.
+                // Find shortest round-trip precision (15–17 digits).
                 char buffer[32];
                 const CNumericScope numeric;
                 for (int precision = 15; precision <= 17; ++precision) {
@@ -412,7 +410,7 @@ void Json::dump_to(std::string& out) const {
                 }
                 const std::string_view text(buffer);
                 out += text;
-                // A double stays a double when read back.
+                // Preserve double on round trip.
                 if (text.find_first_of(".eEn") == std::string_view::npos) out += ".0";
             } else if constexpr (std::is_same_v<T, std::string>) {
                 append_quoted(out, value);
@@ -443,13 +441,12 @@ std::string Json::dump() const {
     return out;
 }
 
-// Logged JSON equality: objects compare as unordered members, numbers by value.
+// JSON equality ignores object order and numeric representation.
 bool Json::operator==(const Json& other) const {
     if (is_number() && other.is_number()) {
         const auto* left_double = std::get_if<double>(&value_);
         const auto* right_double = std::get_if<double>(&other.value_);
         if (left_double || right_double) return as_double("a number") == other.as_double("a number");
-        // Two integers: equal when both are nonnegative and equal as unsigned, or both signed.
         const auto* left_signed = std::get_if<std::int64_t>(&value_);
         const auto* right_signed = std::get_if<std::int64_t>(&other.value_);
         if (left_signed && right_signed) return *left_signed == *right_signed;

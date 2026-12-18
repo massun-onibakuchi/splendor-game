@@ -11,28 +11,13 @@
 
 namespace splendor {
 
-// Choice identity and persisted keys depend on the committed effect, not
-// the board, the catalog, or any future draw.
+// Keys bind committed effects, not state or chance.
 enum class DecisionPhase : std::uint8_t { Main, Cleanup };
 std::string_view decision_phase_name(DecisionPhase phase);
 
-// A legal choice of a decision, packed losslessly into one 64-bit word.
-//
-// Layout:
-//   bit  0       phase (0 = Main, 1 = Cleanup)
-//   bits 1..3    PrimaryFamily (0..5 for Main; 0 for Cleanup)
-//   bits 4..7    Cleanup: noble_slot (0..14, or 15 = none)
-//                Main: bit 4 = reservation gold (0/1), bits 5..6 = source_tier (1..3)
-//   bits 8..15   eligible_nobles (SlotMask; 0 for Cleanup)
-//   bits 16..63  payload (48 bits):
-//                - Take:     6 x int8_t token_delta[0..5]
-//                - Cleanup:  6 x uint8_t returned[0..5]
-//                - Buy*:     bits 16..39 = 6 x 4-bit payment[0..5],
-//                            bits 40..51 = target_card_id,
-//                            bits 52..55 = slot (market or reserve),
-//                            bits 56..59 = reserve_owner (BuyReserved)
-//                - ReserveVisible: bits 40..51 = target_card_id, bits 52..55 = source_slot
-//                - ReserveBlind / PassForced: 0
+// 64-bit layout: phase [0], family [1:3], noble or gold/tier [4:7],
+// eligible nobles [8:15], payload [16:63]. Payload: six byte deltas/returns,
+// or payment nibbles [16:39], card [40:51], slot [52:55], owner [56:59].
 class TurnChoice {
 public:
     static constexpr std::uint64_t kPhaseMask = 1ULL;
@@ -326,7 +311,6 @@ private:
 };
 static_assert(sizeof(TurnChoice) == 8);
 
-// A MAIN choice that reserves a tier's top card unseen.
 inline constexpr bool is_blind_reservation(const TurnChoice& choice) noexcept {
     return choice.is_main() && choice.family() == PrimaryFamily::ReserveBlind;
 }
@@ -334,17 +318,15 @@ inline constexpr bool is_blind_reservation(const TurnChoice& choice) noexcept {
 // `main|<primary effect key>` or `cleanup|d=<six returned counts>|n=<slot or ->`.
 std::string choice_key(const TurnChoice& choice);
 
-// The choice of `choices` whose `choice_key` is `action_key`; rejects any other key.
+// Rejects keys absent from `choices`.
 const TurnChoice& find_choice(
     const std::vector<TurnChoice>& choices,
     std::string_view action_key);
 
 namespace detail {
-// Appends a MAIN choice's primary key, `<family>|d=..|p=..|z=<zone>[|t=][|s=][|o=][|r=][|c=]`,
-// to `output`.
+// Appends the MAIN primary key without allocating a temporary string.
 void append_primary_key(std::string& output, const Primary& primary);
 
-// Appends `choice_key(choice)` to `output`, so a writer of many keys reuses one buffer.
 void append_choice_key(std::string& output, const TurnChoice& choice);
 
 }  // namespace detail

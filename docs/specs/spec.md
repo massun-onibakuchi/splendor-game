@@ -8,16 +8,12 @@ tags: [specs]
 
 # Specs
 
-`MUST` and `MUST NOT` state requirements. `SHOULD` states a recommendation whose tradeoff
-must be understood before deviation.
+Specs define the intended contract; executable owners define exact schemas. MUST denotes
+a requirement; SHOULD allows a justified deviation.
 
-| Area | Owner |
+| Contract | Owner |
 | --- | --- |
-| Library boundary, game execution, choice surfaces, clocks and match adjudication | [Game engine](game-engine.md) |
-| Rules, turn phases, primary effects, chance, staged keys/order and action tree | [Staged actions](staged-actions.md) |
-| Seat knowledge, views and noninterference | [Observations](observations.md) |
-| Seat-agnostic native match host, agent schedule, log, archive and server | [Practical play](play.md) |
-
-Specs define the intended end state, not an implementation inventory or task history.
-Each concept has one owner; other specs link to it. Exact schemas, layouts and fields are
-referenced at their executable owner, not copied.
+| Execution and adjudication | [Game engine](game-engine.md) |
+| Rules and choices | [Staged actions](staged-actions.md) |
+| Seat knowledge | [Observations](observations.md) |
+| Hosting and persistence | [Practical play](play.md) |

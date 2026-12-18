@@ -1,5 +1,5 @@
 # distutils: language = c++
-"""The native match host (`splendor::play`): JSON text in and out, nothing per choice."""
+"""Native match binding; JSON presentation, no per-choice objects."""
 from libcpp cimport bool as cppbool
 from libcpp.optional cimport optional
 from libcpp.string cimport string
@@ -31,7 +31,7 @@ cdef extern from *:
             .release();
     }
     static std::string log_schema() { return std::string(splendor::play::kMatchLogSchema); }
-    // The pending job: position is -1 unless reviewing.
+    // position is -1 outside review.
     struct Job {
         bool due{};
         std::uint64_t id{};
@@ -78,7 +78,7 @@ cdef extern from *:
     }
     using SharedEpisode = std::shared_ptr<const splendor::TurnEpisode>;
     static SharedEpisode job_episode(const Match& match) { return match.job_episode(); }
-    // Keep summaries native until the listing and aggregate are both ready.
+    // Aggregate before converting summaries.
     class Listing {
         Json::Array summaries;
         std::string out = R"({"games":[)";
@@ -156,12 +156,12 @@ MATCH_LOG_SCHEMA = shim_schema().decode("ascii")
 
 
 def catalog_view(Catalog catalog not None):
-    """The catalog's display records, as JSON text."""
+    """Display catalog JSON."""
     return shim_catalog_view(catalog._catalog[0]).decode("utf-8")
 
 
 cdef class ArchiveListing:
-    """One native aggregation, independent of the log storage medium."""
+    """Native archive aggregation."""
     cdef Listing _listing
     cdef string _contract
 
@@ -183,7 +183,7 @@ cdef class _SharedEpisode:
 
 
 cdef class NativeJob:
-    """The job a host should run for an agent seat (`splendor::play::Job`)."""
+    """Scheduled native agent job."""
     cdef readonly uint64_t id
     cdef readonly str kind
     cdef readonly int seat
@@ -194,8 +194,7 @@ cdef class NativeJob:
 
 
 cdef class HostMatch:
-    """One `splendor::play::Match`. Not thread-safe: the host serializes every call. Episode
-    and clock views stay valid while this object lives and are read-only."""
+    """Serialize calls. Read-only episode and clock views share native ownership."""
     cdef NativeMatch* _match
     cdef readonly Catalog catalog
 
@@ -217,7 +216,7 @@ cdef class HostMatch:
         return match
 
     def seats(self):
-        """Each seat's `(kind, identity)`, in seat order."""
+        """Seat-ordered (kind, identity) pairs."""
         return tuple(
             (seat.kind.decode("ascii"), seat.identity.decode("utf-8")) for seat in shim_seats(self._match[0])
         )
@@ -251,7 +250,7 @@ cdef class HostMatch:
         return job
 
     def job_episode(self):
-        # The view shares the episode: a review position's outlives the next analysis.
+        # Shared ownership survives review replacement.
         cdef _SharedEpisode owner = _SharedEpisode.__new__(_SharedEpisode)
         owner.episode = shim_job_episode(self._match[0])
         return episode_view(owner.episode.get(), self.catalog, owner)
@@ -295,8 +294,7 @@ cdef class HostMatch:
         self._match.fail(job, error.encode("utf-8"), now_ms)
 
     def state(self, uint8_t perspective, since, double now_ms):
-        """The board's state JSON for `perspective`; with `since` the current version, only
-        the moving parts."""
+        """Matching since returns only moving fields."""
         cdef int64_t known = -1 if since is None else since
         return shim_state(self._match[0], perspective, known, now_ms)
 

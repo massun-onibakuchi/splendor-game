@@ -20,33 +20,16 @@
 #include <arm_neon.h>
 #endif
 
-// The purchase family of a MAIN decision as one sorted word per purchase.
-//
-// Only purchases interleave on payment across different cards, so each is one key:
-// family | six payment bytes (white first, gold last) | market position | bonus | card id.
-// A position names one card, so its bonus and ID ride in the spare low bits without
-// changing the order. Byte by byte, from the top:
-//
-//   63     family: set for a visible card, clear for the actor's reserve
-//   56-62  white .. 24-31 black: the coloured tokens paid
-//   16-23  gold paid
-//   10-13  market position (tier-major; a reserve's position is its tier and reserve slot)
-//   7-9    the card's bonus colour
-//   0-6    the card id
-//
-// Every target -- the twelve market slots and the actor's reserves -- is quoted at once,
-// two cards to a 128-bit vector, from one catalog word per card that already sits in this
-// key layout (`catalog_word`). The minimum-gold payment of a card then needs no per-card
-// extraction or byte reversal: subtract the hand's bonuses and tokens byte-wise, sum the
-// shortfall into the gold byte and keep the card's identity bits.
+// Key (high to low): visible [63], gem payments [24:62], gold [16:23],
+// position [10:13], bonus [7:9], ID [0:6]. Position fixes bonus and ID.
+// Quote two cards per 128-bit vector from prepacked catalog words.
 namespace splendor::detail {
 
 class PurchaseSet {
 public:
     static constexpr auto kVisibleBuy = purchase_key::kVisibleBuy;
 
-    // Quotes every target of the acting seat of `state`, whose payment budget is `budget`.
-    // Throws when the actor's own reserve carries no identity.
+    // Rejects unknown own reserves.
     PurchaseSet(const State& state, const Catalog& catalog, const PaymentBudget& budget) {
         const PlayerState& player = state.players[state.current_player];
         if (budget.gold() == 0) {
@@ -98,7 +81,7 @@ public:
         }
 
         std::size_t count = 0;
-        // Ascending lanes: a key never moves up, so the compaction can share the buffer.
+        // In-place compaction: no key moves up.
         for (unsigned lanes = live & ~unaffordable; lanes != 0; lanes &= lanes - 1) {
             minimum_[count++] = minimum_[std::countr_zero(lanes)];
         }
@@ -114,27 +97,23 @@ public:
     PurchaseSet(const PurchaseSet&) = delete;
     PurchaseSet& operator=(const PurchaseSet&) = delete;
 
-    // Every purchase in ascending key order. A hand offering voluntary gold may keep its
-    // keys in this thread's spill buffer, valid until its next `PurchaseSet`.
+    // Spill keys expire at this thread's next PurchaseSet.
     std::span<const std::uint64_t> keys() const noexcept { return keys_; }
-    // Occupied market slots (tier-major), queried only when can_reserve().
+    // Tier-major; query only when can_reserve().
     unsigned market_mask() const noexcept { return market_; }
-    // Whether the actor holds fewer reserves than the limit.
     bool can_reserve() const noexcept { return can_reserve_; }
 
 private:
-    // Twelve market slots, then the actor's reserve slots, two lanes to a vector.
     static constexpr std::size_t kLanes = 16;
     static constexpr std::uint64_t kIdentity = 0xffff;
-    // The bytes below the coloured ones, which a hand's lanes saturate to zero.
+    // Identity bytes saturate to zero.
     static constexpr std::uint64_t kBelowColors = 0xffffff;
 
     static_assert(kTokenColorCount == 6 && kGemColorCount == 5);
     static_assert(kMarketSlotsPerTier == 4 && kTierCount * kMarketSlotsPerTier <= 12);
     static_assert(kReserveSlotsPerPlayer <= kMarketSlotsPerTier);
     static_assert(kMarketSlotCount % 2 == 0 && kMarketSlotCount + kReserveSlotsPerPlayer <= kLanes);
-    // An ID fits seven bits; a payment's coloured count, at most the hand's tokens of the
-    // colour, stays below the family bit.
+    // Payment never reaches the family bit.
     static_assert(kCardCount <= 128 && gem_supply(kMaxPlayers) < 128);
 
     static std::uint64_t word(const Catalog& catalog, const std::uint16_t id) {
@@ -148,7 +127,7 @@ private:
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     __attribute__((target("ssse3"))) static unsigned project(__m128i bytes, __m128i index) {
-        // Select each ID's membership byte from the 128-bit set, then its bit.
+        // Project membership byte then bit from each ID.
         const auto lookup = _mm_shuffle_epi8(bytes, _mm_and_si128(_mm_srli_epi16(index, 3), _mm_set1_epi8(15)));
         const auto bits = _mm_shuffle_epi8(_mm_set_epi8(0,0,0,0,0,0,0,0,-128,64,32,16,8,4,2,1),
                                            _mm_and_si128(index, _mm_set1_epi8(7)));
@@ -178,8 +157,7 @@ private:
 #endif
     }
 
-    // No gold: subtract discounts in the packed word itself. Discount bytes
-    // below the colours are zero, so card identity survives unchanged.
+    // Discount bytes below the gems are zero, preserving identity.
     static std::uint64_t discounted_word(std::uint64_t cost, std::uint64_t bonuses) {
 #if defined(__x86_64__) && defined(__SSE2__)
         return _mm_cvtsi128_si64(_mm_subs_epu8(_mm_cvtsi64_si128(cost), _mm_cvtsi64_si128(bonuses)));
@@ -215,8 +193,7 @@ private:
             ids[kMarketSlotCount + i] = reserve->card_id.raw();
         }
         can_reserve_ = held < kReserveSlotsPerPlayer;
-        // Only reservations need occupancy; unaffordable and absent IDs are
-        // already excluded by the membership projection.
+        // Membership already excludes absent and unaffordable cards.
         if (can_reserve_) {
 #if defined(__x86_64__) && defined(__SSE2__)
             const auto packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ids.data()));
@@ -245,8 +222,7 @@ private:
     }
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    // Four target prices and their minimum payments in independent 64-bit lanes.
-    // Dispatch once per board; do not require AVX2 in the installed library.
+    // Four 64-bit lanes; runtime AVX2 dispatch once per board.
     template <bool Full>
     __attribute__((target("avx2"))) static unsigned quote_market(
         const State& state, const Catalog& catalog, const PaymentBudget& budget, std::uint64_t* keys) {
@@ -276,10 +252,7 @@ private:
     }
 #endif
 
-    // Two cards' minimum-gold payments against one hand. Per card: the deficits, cost
-    // beyond bonuses and tokens, are paid in gold; the coloured payment is the cost beyond
-    // bonuses, less the deficits. The hand's lanes hold its bonuses and bonuses plus tokens
-    // in key layout, with the identity bytes saturated so a byte-wise shortfall clears them.
+    // Pay deficits in gold, remaining discounted cost in gems. Saturate identity bytes away.
     class Quoter {
     public:
         explicit Quoter(const PaymentBudget& budget)
@@ -288,10 +261,7 @@ private:
                   __builtin_bswap64(budget.available_bytes()) | kBelowColors,
                   budget.gold()) {}
 
-        // Writes the keys of cards `first` and `second`, given by their words and
-        // positions, to `keys[0]` and `keys[1]` and returns the ones the hand cannot
-        // afford as bits 0 and 1. An unaffordable key is arbitrary: a custom card's
-        // deficits may overflow the gold byte.
+        // Returns unaffordable bits 0/1; those keys are arbitrary (gold may overflow).
         unsigned pair(std::uint64_t first, std::uint64_t second, std::uint64_t family, std::uint64_t* keys) const {
 #if defined(__x86_64__) && defined(__SSE2__)
             const __m128i cost = _mm_set_epi64x(static_cast<long long>(second), static_cast<long long>(first));
@@ -302,7 +272,6 @@ private:
                 _mm_or_si128(colored, _mm_slli_epi64(paid_gold, 16)),
                 _mm_or_si128(_mm_and_si128(cost, identity_), _mm_set1_epi64x(static_cast<long long>(family))));
             _mm_storeu_si128(reinterpret_cast<__m128i*>(keys), key);
-            // Each sum and the gold held fit the low 32 bits of their 64-bit lane.
             const int over = _mm_movemask_epi8(_mm_cmpgt_epi32(paid_gold, gold_));
             return static_cast<unsigned>((over & 1) | ((over >> 7) & 2));
 #elif defined(__AARCH64EL__) && defined(__ARM_NEON)
@@ -315,7 +284,7 @@ private:
                 vorrq_u64(vreinterpretq_u64_u8(colored), vshlq_n_u64(paid_gold, 16)),
                 vorrq_u64(vandq_u64(words, identity_), vdupq_n_u64(family)));
             vst1q_u64(keys, key);
-            // Narrow both all-ones-or-zero lanes into one word: bit 0 and bit 32.
+            // Narrow to bits 0 and 32.
             const std::uint64_t over = vget_lane_u64(vreinterpret_u64_u32(vmovn_u64(vcgtq_u64(paid_gold, gold_))), 0);
             return static_cast<unsigned>((over & 1) | ((over >> 31) & 2));
 #else
@@ -364,8 +333,7 @@ private:
 #endif
     };
 
-    // Keep short gold lists beside their minima; spill only on the first key
-    // that actually outgrows the per-call buffer.
+    // Spill only when the inline buffer fills.
     void add_alternatives(const PaymentBudget& budget) {
         const auto minima = keys_.size();
         std::size_t used = minima;
@@ -388,8 +356,7 @@ private:
             };
             const auto spare = budget.gold() - static_cast<unsigned>(minimum / kGoldUnit);
             if (spare == 1) {
-                // A single spare gold replaces one token of each paid colour.
-                // Offsets are in key order already; do not unpack and re-pack a payment.
+                // One spare gold substitutes one paid gem; offsets are already sorted.
                 auto colors = (key & ~kVisibleBuy) & 0xffffffffff000000ULL;
                 colors = (colors + 0x7f7f7f7f7f000000ULL) & 0x8080808080000000ULL;
                 while (colors) {
@@ -404,8 +371,7 @@ private:
         keys_ = extra ? std::span<std::uint64_t>(*extra) : std::span<std::uint64_t>(minimum_.data(), used);
     }
 
-    // Batcher's odd-even merge network. A missing high lane is +infinity;
-    // its comparison can be omitted, since every comparator moves the maximum up.
+    // Missing network lanes are +infinity; skip their comparators.
     template <std::size_t n, typename Emit>
     static constexpr void comparators(Emit emit) {
         for (std::size_t p = 1; p < n; p *= 2) {
@@ -436,7 +402,7 @@ private:
         return pairs;
     }
 
-    // Unroll the comparators so intermediate keys can stay in registers.
+    // Unroll to keep keys in registers.
     template <std::size_t n>
     static void sort_network(std::uint64_t* keys) {
         static constexpr auto kPairs = merge_network<n>();

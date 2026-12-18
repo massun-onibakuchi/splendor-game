@@ -9,42 +9,31 @@
 #include <span>
 #include <string>
 
-// Presentation: JSON renderings of boards, choices and results for hosts and boards. Game
-// identity never depends on them; the core game library has no board renderer.
 namespace splendor::play {
 
-// The board `view`'s observer sees: the state's public fields, per-tier physical deck
-// counts, every seat's reserves as that observer knows them, and the terminal facts. Own
-// reserves carry their slot; another seat's reserves are listed in canonical order so slot
-// identity never distinguishes otherwise indistinguishable hands.
+// Own reserves retain slots; others are canonicalized to hide slot identity.
 std::string board_json(
     const PlayerView& view,
     const Catalog& catalog,
     const std::optional<TerminalFacts>& terminal);
 
-// One choice with its public referents resolved: market slots are tier-major `0..11` and
-// nobles carry the catalog ID `noble_ids`, the visible nobles at the choice's decision,
-// name for its slots.
+// Market slots are tier-major; noble slots resolve against `noble_ids`.
 std::string choice_json(
     const TurnChoice& choice,
     std::span<const OptionalCardId> noble_ids);
 
-// A decision's legal choices, in choice order.
 std::string choices_json(std::span<const TurnChoice> choices, const State& state);
 
-// A MAIN decision's official gem takes before any return; empty at CLEANUP.
+// Pre-return gem takes; empty at CLEANUP.
 std::string token_takes_json(const Decision& decision);
 
-// `{reason, winners, final_prestige, purchased_cards, timed_out_seat}`, seat-indexed arrays
-// holding the seated seats.
+// Arrays contain only seated players.
 std::string result_json(const MatchResult& result);
 
-// The catalog as display records indexed by ID: `{cards: [{id, tier, bonus, prestige, cost}],
-// nobles: [{id, prestige, requirements}]}`.
+// Display records indexed by ID.
 std::string catalog_json(const Catalog& catalog);
 
-// One log line for a choice, in the past tense ("took 1 white, 1 blue"); `noble_ids` are the
-// visible nobles at its decision.
+// Past-tense choice; `noble_ids` come from its decision.
 std::string choice_text(
     const TurnChoice& choice,
     const Catalog& catalog,

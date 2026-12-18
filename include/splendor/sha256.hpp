@@ -15,18 +15,12 @@
 #include <arm_neon.h>
 #endif
 
-// FIPS 180-4 SHA-256: the one implementation of the engine and everything built on it.
-//
-// It works on 32-bit words and uses hardware SHA-256 instructions when supported by the
-// host CPU (runtime-dispatched SHA-NI on x86_64, ARMv8 crypto on AArch64), falling back
-// to portable scalar rounds elsewhere. A caller that knows a preimage's first blocks may
-// resume from their cached state (`compress`, `finish`). A `Sha256` instance streams bytes
-// of any length (files, payloads); `hex` formats a digest as lowercase hexadecimal.
+// FIPS 180-4; hardware dispatch with scalar fallback. Resume cached blocks or stream bytes.
 namespace splendor {
 
 class Sha256 {
 public:
-    // A digest, or the running state: eight big-endian words.
+    // State/digest: eight big-endian words.
     using Digest = std::array<std::uint32_t, 8>;
     static constexpr std::size_t kBlockSize = 64;
 
@@ -34,7 +28,6 @@ public:
         0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
         0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
 
-    // Advances `state` over one 64-byte block.
     static void compress(Digest& state, const unsigned char* block) noexcept {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         static const bool kUseShaNi =
@@ -50,8 +43,7 @@ public:
         compress_scalar(state, block);
     }
 
-    // The digest of `message` given `state`, the state after its first `offset` bytes (a
-    // multiple of the block size).
+    // Resume with state after a block-aligned offset.
     static Digest finish(Digest state, const std::string_view message, std::size_t offset) noexcept {
         const auto* bytes = reinterpret_cast<const unsigned char*>(message.data());
         for (; offset + kBlockSize <= message.size(); offset += kBlockSize) {
@@ -60,12 +52,11 @@ public:
         return pad(state, bytes + offset, message.size() - offset, message.size());
     }
 
-    // The digest of `message`.
     static Digest digest(const std::string_view message) noexcept {
         return finish(kInitial, message, 0);
     }
 
-    // `digest` as 64 lowercase hexadecimal characters.
+    // Lowercase hex.
     static std::string hex(const Digest& digest) {
         static constexpr char kHex[] = "0123456789abcdef";
         std::string out(64, '0');
@@ -77,7 +68,7 @@ public:
         return out;
     }
 
-    // Streaming: `update` with consecutive pieces, then `finish` once.
+    // Finish a stream once.
     Sha256& update(const std::string_view piece) noexcept {
         if (piece.empty()) return *this;
         const auto* bytes = reinterpret_cast<const unsigned char*>(piece.data());
@@ -257,8 +248,7 @@ private:
         state[7] += h;
     }
 
-    // The final block or two: the `remaining` trailing bytes, the 0x80 terminator and the
-    // big-endian bit length of the whole `length`-byte message.
+    // Pad with 0x80 and the whole message's big-endian bit length.
     static Digest pad(
         Digest state, const unsigned char* tail_bytes, const std::size_t remaining,
         const std::uint64_t length) noexcept {

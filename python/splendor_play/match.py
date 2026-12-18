@@ -10,19 +10,16 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from splendor_game import Catalog
-from splendor_play._native import HostMatch
+from splendor_play._native import MATCH_LOG_SCHEMA, HostMatch
 from splendor_play.agents import Agent, AgentFactory, Job, MatchSetup, Thought
 
 if TYPE_CHECKING:
     from splendor_play.archive import Archive
-
-# The log schema the native host writes and restores. A composer persists logs under its own
-# contract name for this schema (`MatchSetup.log_contract`).
-MATCH_LOG_SCHEMA = "splendor-match-log-v1"
 
 
 def _now() -> float:
@@ -111,51 +108,54 @@ class Match:
 
     # Commands -------------------------------------------------------------------
 
-    def start(self) -> None:
+    @contextmanager
+    def _transition(self) -> Iterator[None]:
+        # Even a rejected command can adjudicate expiry before it fails.
         with self._lock:
+            try:
+                yield
+            finally:
+                self._sync()
+
+    def start(self) -> None:
+        with self._transition():
             self._native.start(_now())
-            self._sync()
 
     def pause(self) -> None:
-        with self._lock:
+        with self._transition():
             self._native.pause(_now())
-            self._sync()
 
     def resume(self) -> None:
-        with self._lock:
+        with self._transition():
             self._native.resume(_now())
-            self._sync()
 
     def close(self) -> None:
         """Stop any job and wait for it, so no evaluation outlives the match."""
-        with self._lock:
-            self._native.close(_now())
-            self._sync()
-            thread = self._last_thread
-        # Outside the lock: the finishing job takes it to discard its result.
-        if thread is not None:
-            thread.join()
+        try:
+            with self._transition():
+                thread = self._last_thread
+                self._native.close(_now())
+        finally:
+            # Outside the lock, even if the archive write failed.
+            if thread is not None:
+                thread.join()
 
     def play(self, action_key: str, revision: int) -> None:
         """Commit the acting human's complete decision; composing it is the client's."""
-        with self._lock:
+        with self._transition():
             self._native.play(action_key, revision, _now())
-            self._sync()
 
     def analyze(self, position: Any) -> None:
         """Analyze one reviewed position of a finished game; `None` stops the analysis."""
-        with self._lock:
+        with self._transition():
             self._native.analyze(position)
-            self._sync()
 
     # Views ------------------------------------------------------------------------
 
     def state(self, perspective: int, since: int | None) -> bytes:
         """The board's state JSON for a seat; reading it adjudicates an expired turn."""
-        with self._lock:
-            body = self._native.state(perspective, since, _now())
-            self._sync()
-            return body
+        with self._transition():
+            return self._native.state(perspective, since, _now())
 
     def export(self, perspective: int) -> str:
         """Replayable log as a seat may see it: reports stay redacted while analysis is
@@ -178,18 +178,24 @@ class Match:
             self._job = None
         if due is not None and self._job is None:
             self._launch(due)
-        if self._archive is not None and self._native.take_unsaved():
+        if self._archive is not None and self._native.unsaved():
             self._archive.save(self._native.game_id, self._native.archive_log(_now()))
+            self._native.take_unsaved()
 
     def _launch(self, due: Any) -> None:
         job = Job(due.id, due.kind, due.seat, due.root_actor, due.position)
         # Started now, so draining the previous job spends a move's own time.
-        thought = self._agents[due.seat].start(
-            job, self._native.job_episode(), self._native.clock(), _now())
-        thread = threading.Thread(target=self._run, args=(job, thought, self._last_thread), daemon=True)
+        try:
+            thought = self._agents[due.seat].start(
+                job, self._native.job_episode(), self._native.clock(), _now())
+            thread = threading.Thread(target=self._run, args=(job, thought, self._last_thread), daemon=True)
+            thread.start()
+        except Exception as error:
+            job.end()
+            self._native.fail(job.id, str(error), _now())
+            return
         self._job = job
         self._last_thread = thread
-        thread.start()
 
     def _run(self, job: Job, thought: Thought, previous: threading.Thread | None) -> None:
         try:
@@ -197,25 +203,28 @@ class Match:
             if previous is not None:
                 previous.join()
             move = thought.run(lambda report, count: self._publish(job, report, count))
-            with self._lock:
-                if self._job is not job:
-                    return
-                if job.kind != "move":
+        except Exception as error:
+            with self._transition():
+                if self._job is job:
                     self._job = None
+                    self._native.fail(job.id, str(error), _now())
+            return
+
+        # Only agent failures pause a game. Persistence runs on scope exit,
+        # outside this error boundary, and remains pending if the write fails.
+        with self._transition():
+            if self._job is not job:
+                return
+            self._job = None
+            try:
+                if job.kind != "move":
                     self._native.finish(job.id, _now())
                 elif move is None:
                     raise ValueError("a move job ended without a selection")
                 else:
-                    self._job = None
                     self._native.play_agent(job.id, move.choice, move.report, _now())
-                self._sync()
-        # Any failure surfaces on the board; the match pauses at its current decision.
-        except Exception as error:
-            with self._lock:
-                if self._job is job:
-                    self._job = None
+            except Exception as error:
                 self._native.fail(job.id, str(error), _now())
-                self._sync()
 
     def _publish(self, job: Job, report: str, work: int) -> None:
         with self._lock:

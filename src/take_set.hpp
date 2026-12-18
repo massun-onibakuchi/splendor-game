@@ -30,10 +30,9 @@
 namespace splendor::detail {
 namespace take_set {
 
-inline constexpr int kHoldLimit = 10;
 // The largest gain is three tokens, so a hand of at most seven never returns any: every
 // such hand shares the universe of seven.
-inline constexpr int kNoReturnHeld = kHoldLimit - 3;
+inline constexpr int kNoReturnHeld = kHoldLimit - kMaxTake;
 // The largest return: three tokens, from a hand of ten taking three.
 inline constexpr std::size_t kMostReturned = kHoldLimit - kNoReturnHeld;
 
@@ -121,7 +120,7 @@ constexpr void visit_universe(
     visit_universe(held, delta, color + 1, gained, twice, returned, visit);
     // Gold is never gained; a gain of two of one colour is that colour alone.
     if (color < kGemColorCount && !twice) {
-        if (gained < 3) {
+        if (gained < kMaxTake) {
             delta[color] = 1;
             visit_universe(held, delta, color + 1, gained + 1, false, returned, visit);
         }
@@ -242,7 +241,7 @@ consteval Universe<Held> build_universe() {
                 if (-entry[color] > static_cast<int>(kept)) over[color][kept][word] |= bit;
             }
         }
-        if (!twice && gained < 3 && Held + gained < kHoldLimit) {
+        if (!twice && gained < kMaxTake && Held + gained < kHoldLimit) {
             partial[word] |= bit;
             partial_index[gain_colors] = index;
         }
@@ -366,12 +365,13 @@ public:
         const auto piles = _mm_cvtsi64_si128(bank);
         const auto zero = _mm_setzero_si128();
         const unsigned available = ~_mm_movemask_epi8(_mm_cmpeq_epi8(piles, zero)) & 31U;
-        const auto four = _mm_set1_epi8(4);
-        const unsigned plenty = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(piles, four), four)) & 31U;
+        const auto threshold = _mm_set1_epi8(kDoubleThreshold);
+        const unsigned plenty = _mm_movemask_epi8(
+            _mm_cmpeq_epi8(_mm_min_epu8(piles, threshold), threshold)) & 31U;
         const auto held = _mm_cvtsi128_si32(_mm_sad_epu8(_mm_cvtsi64_si128(tokens), zero));
 #else
         const unsigned available = lane_mask(lanes_at_least(bank, 1));
-        const unsigned plenty = lane_mask(lanes_at_least(bank, 4));
+        const unsigned plenty = lane_mask(lanes_at_least(bank, kDoubleThreshold));
 #if defined(__AARCH64EL__) && defined(__ARM_NEON)
         const auto held = vaddlv_u8(vcreate_u8(tokens));
 #else

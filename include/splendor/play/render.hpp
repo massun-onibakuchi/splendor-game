@@ -10,7 +10,7 @@
 #include <string>
 
 // Presentation: JSON renderings of boards, choices and results for hosts and boards. Game
-// identity never depends on them; the core game library has no JSON.
+// identity never depends on them; the core game library has no board renderer.
 namespace splendor::play {
 
 // The board `view`'s observer sees: the state's public fields, per-tier physical deck

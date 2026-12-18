@@ -10,6 +10,17 @@
 #include <utility>
 
 namespace splendor::play {
+std::string_view kind_name(const SeatKind kind) { return kind == SeatKind::Human ? "human" : "agent"; }
+
+std::string_view job_name(const JobKind kind) {
+    switch (kind) {
+        case JobKind::Move: return "move";
+        case JobKind::Ponder: return "ponder";
+        case JobKind::Review: return "review";
+    }
+    return {};
+}
+
 namespace {
 
 [[noreturn]] void reject(const std::string& message) { throw std::invalid_argument(message); }
@@ -21,15 +32,16 @@ bool safe_identity(const std::string_view text) {
     });
 }
 
-std::string_view kind_name(const SeatKind kind) { return kind == SeatKind::Human ? "human" : "agent"; }
-
-std::string_view job_name(const JobKind kind) {
-    switch (kind) {
-        case JobKind::Move: return "move";
-        case JobKind::Ponder: return "ponder";
-        case JobKind::Review: return "review";
-    }
-    return {};
+Json agent_report(const Job& job, const std::string_view report) {
+    Json value = Json::parse(report);
+    value.as_object("an agent report");
+    const auto kind = job.kind == JobKind::Review
+        ? (job.root_actor == job.seat ? JobKind::Move : JobKind::Ponder) : job.kind;
+    value.set("kind", job_name(kind));
+    value.set("seat", job.seat);
+    value.set("actor", job.root_actor);
+    value.set("concealed", job.concealed);
+    return value;
 }
 
 std::string_view status_name(const MatchStatus status) {
@@ -73,7 +85,6 @@ TimeControl native_time_control(const MatchSettings& settings) {
         control.allowance_ms.push_back(seconds * 1000);
         control.forfeit_on_timeout.push_back(!bank && human && raw.at("timeout").as_string("timeout") == "forfeit");
     }
-    if (const ValidationResult result = validate_time_control(control); !result) reject(result.message);
     return control;
 }
 
@@ -242,7 +253,6 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
     }
     settings.time_control = parse_time_control(request.at("time_control"));
     settings.show_analysis = request.at("show_analysis").as_bool("show_analysis");
-    native_time_control(settings);
     return settings;
 }
 
@@ -277,12 +287,7 @@ Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, con
     const Utc now = utc(unix_ms);
     started_at_ = now.iso;
     game_id_ = game_id_of(settings_, now.compact);
-    begin();
-}
-
-void Match::begin() {
-    record({}, Json(), Json(), false);
-    history_.push_back(Snapshot{episode_->world(), episode_->terminal(), nobles_, purchases_});
+    record(nullptr);
 }
 
 std::unique_ptr<Match> Match::restore(
@@ -336,27 +341,27 @@ std::unique_ptr<Match> Match::restore(
         }
         expected.push_back(std::move(fact));
     }
-    match->replay_.emplace(std::move(expected));
-    match->begin();
-    match->replay(log, now_ms);
+    TraceReplay verifier(std::move(expected));
+    match->replay(log, now_ms, verifier);
     return match;
 }
 
-void Match::replay(const Json& log, const double now_ms) {
+void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) {
+    record(&verifier);
     const Json::Array& logged = log.at("steps").as_array("steps");
     for (std::size_t index = 0; index < logged.size(); ++index) {
         if (logged[index].at("forced").as_bool("forced")) continue;
         const std::string& key = logged[index].at("action_key").as_string("action_key");
-        const auto& choices = episode_->legal_choices();
-        if (std::none_of(choices.begin(), choices.end(),
-                         [&key](const TurnChoice& choice) { return choice_key(choice) == key; })) {
+        try {
+            episode_->select(key);
+        } catch (const std::invalid_argument&) {
             reject("log step " + std::to_string(index + 1) + " is not legal at its position");
         }
-        apply_choice({}, key, {}, Json(), Json(), false);
+        record(&verifier);
+        touch();
     }
     // Every native trace batch was verified as it was recorded.
-    replay_->finish();
-    replay_.reset();
+    verifier.finish();
     for (std::size_t index = 0; index < steps_.size(); ++index) {
         Json& mine = steps_[index];
         const Json& theirs = logged[index];
@@ -447,17 +452,21 @@ void Match::play(const std::string_view action_key, const std::uint64_t submitte
     if (submitted != revision()) reject("the decision has changed since this action was composed");
     const std::uint8_t actor = episode_->current_player();
     if (settings_.seats[actor].kind != SeatKind::Human) reject("it is not a human seat's turn");
+    // Resolve before stopping the clock or cancelling a ponder. The engine's
+    // key-ordered lookup is also the one used by persisted submissions.
+    const auto& choices = episode_->legal_choices();
+    std::size_t index;
+    try {
+        index = &find_choice(choices, action_key) - choices.data();
+    } catch (const std::invalid_argument&) {
+        reject("illegal action for this decision");
+    }
     // A pondering agent's view of this decision is recorded with the move.
-    Json ponder = !live_.is_null() && live_.at("kind").as_string("kind") == "ponder" ? live_ : Json();
+    Json ponder = !live_.is_null() && live_.at("kind").as_string("kind") == "ponder" ? std::move(live_) : Json();
     // A human may play past a fixed deadline under the flag policy.
     const bool overtime = clock_.expired(now_ms);
-    std::string key(action_key);
-    const auto& choices = episode_->legal_choices();
-    const bool legal = std::any_of(
-        choices.begin(), choices.end(), [&](const TurnChoice& choice) { return choice_key(choice) == key; });
-    if (!legal) reject("illegal action for this decision");
     halt();
-    apply_choice({}, key, decided(now_ms), Json(), std::move(ponder), overtime);
+    apply_choice(index, decided(now_ms), Json(), std::move(ponder), overtime);
     advance(now_ms);
 }
 
@@ -467,10 +476,9 @@ void Match::analyze(const std::optional<std::size_t> position) {
     halt();
     review_ = Json();
     review_work_ = 0;
-    if (!position) {
-        touch();
-        return;
-    }
+    ++version_;  // Review changes the display, never the archived game.
+    review_episode_.reset();
+    if (!position) return;
     // A fresh episode replayed to the snapshot: the live one cannot rewind.
     review_episode_ = std::make_shared<TurnEpisode>(
         catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies, setup_seed_,
@@ -491,7 +499,6 @@ void Match::analyze(const std::optional<std::size_t> position) {
         }
         if (seat) launch(JobKind::Review, *seat, 0, position);
     }
-    touch();
 }
 
 // Jobs ---------------------------------------------------------------------------
@@ -504,13 +511,7 @@ std::shared_ptr<const TurnEpisode> Match::job_episode() const {
 void Match::publish(const std::uint64_t job, const std::string_view report, const std::uint64_t simulations) {
     // A stale job's report is discarded.
     if (!job_ || job_->id != job) return;
-    Json value = Json::parse(report);
-    value.as_object("an agent report");
-    value.set("kind", Json(job_->kind == JobKind::Review
-        ? (job_->root_actor == job_->seat ? "move" : "ponder") : job_name(job_->kind)));
-    value.set("seat", Json(job_->seat));
-    value.set("actor", Json(job_->root_actor));
-    value.set("concealed", Json(job_->concealed));
+    Json value = agent_report(*job_, report);
     switch (job_->kind) {
         case JobKind::Review:
             review_work_ += simulations;
@@ -532,41 +533,26 @@ void Match::publish(const std::uint64_t job, const std::string_view report, cons
 }
 
 void Match::finish(const std::uint64_t job, const double now_ms) {
-    if (!job_ || job_->id != job) return;
-    // Completing root readiness past a bank's end loses on time, unplayed.
-    expire(now_ms);
-    if (!job_ || job_->id != job) return;
+    if (!current_job(job, now_ms)) return;
     if (job_->kind == JobKind::Move) throw std::logic_error("a move job ends with its selection");
-    job_.reset();
-    thinking_since_.reset();
-    touch();
+    halt();
+    ++version_;
 }
 
 void Match::play_agent(
     const std::uint64_t job, const std::size_t choice, const std::optional<std::string_view> report,
     const double now_ms) {
-    if (!job_ || job_->id != job) return;
-    expire(now_ms);
-    if (!job_ || job_->id != job) return;
+    if (!current_job(job, now_ms)) return;
     if (job_->kind != JobKind::Move || job_->revision != revision()) {
         throw std::logic_error("only a current move job selects");
     }
     const Job finished = *job_;
     if (choice >= episode_->legal_choices().size()) reject("agent selection is not a legal choice");
     // A malformed report fails before the job ends, so the host can still report the failure.
-    Json search;
-    if (report) {
-        search = Json::parse(*report);
-        search.as_object("an agent report");
-    }
-    job_.reset();
-    thinking_since_.reset();
+    Json search = report ? agent_report(finished, *report) : Json();
+    halt();
     const std::int64_t elapsed = decided(now_ms);
     if (report) {
-        search.set("kind", Json("move"));
-        search.set("seat", Json(finished.seat));
-        search.set("actor", Json(finished.root_actor));
-        search.set("concealed", Json(finished.concealed));
         // This decision's own simulations and those pondered before it; `root_visits`
         // includes any the agent's retained tree inherited.
         search.set("simulations", Json(move_work_[finished.seat]));
@@ -576,15 +562,12 @@ void Match::play_agent(
     last_search_ = search;
     move_work_[finished.seat] = 0;
     ponder_work_[finished.seat] = 0;
-    apply_choice(choice, {}, elapsed, std::move(search), Json(), false);
+    apply_choice(choice, elapsed, std::move(search), Json(), false);
     advance(now_ms);
 }
 
 void Match::fail(const std::uint64_t job, const std::string_view error, const double now_ms) {
-    if (!job_ || job_->id != job) return;
-    // A turn that ran out before the failure was lost on time, not paused.
-    expire(now_ms);
-    if (!job_ || job_->id != job) return;
+    if (!current_job(job, now_ms)) return;
     halt();
     error_ = "agent failed: " + std::string(error);
     if (status_ == MatchStatus::Running) {
@@ -608,6 +591,13 @@ std::uint8_t Match::default_perspective() const noexcept {
         if (settings_.seats[seat].kind == SeatKind::Human) return seat;
     }
     return 0;
+}
+
+bool Match::current_job(const std::uint64_t id, const double now_ms) {
+    // A stale completion may not even adjudicate the new decision's clock.
+    if (!job_ || job_->id != id) return false;
+    expire(now_ms);
+    return job_.has_value();
 }
 
 void Match::expire(const double now_ms) {
@@ -685,28 +675,22 @@ std::int64_t Match::decided(const double now_ms) {
 }
 
 void Match::apply_choice(
-    const std::optional<std::size_t> index, const std::string_view key,
-    const std::optional<std::int64_t> elapsed_ms, Json search, Json ponder, const bool overtime) {
-    if (index) {
-        episode_->select(*index);
-    } else {
-        episode_->select(key);
-    }
-    record(elapsed_ms, std::move(search), std::move(ponder), overtime);
-    // Replay rebuilds the clock separately from the recorded times.
-    if (!replay_) grant_cleanup();
-    history_.push_back(Snapshot{episode_->world(), episode_->terminal(), nobles_, purchases_});
+    const std::size_t index, const std::int64_t elapsed_ms, Json search, Json ponder, const bool overtime) {
+    episode_->select(index);
+    record(nullptr, elapsed_ms, std::move(search), std::move(ponder), overtime);
+    grant_cleanup();
     live_ = Json();
     touch();
 }
 
 // Logs a select's steps: the chosen one first, then any forced ones it caused.
 void Match::record(
-    const std::optional<std::int64_t> elapsed_ms, Json search, Json ponder, const bool overtime) {
-    const std::vector<TurnTraceStep> trace = episode_->drain_trace();
-    if (replay_) replay_->verify(trace);
-    for (std::size_t position = 0; position < trace.size(); ++position) {
-        const TurnTraceStep& step = trace[position];
+    TraceReplay* verifier, const std::optional<std::int64_t> elapsed_ms, Json search, Json ponder,
+    const bool overtime) {
+    episode_->drain_trace(trace_);
+    if (verifier) verifier->verify(trace_);
+    for (std::size_t position = 0; position < trace_.size(); ++position) {
+        const TurnTraceStep& step = trace_[position];
         const TurnChoice& choice = step.choice;
         if (choice.is_main()
             && (choice.family() == PrimaryFamily::BuyVisible
@@ -732,11 +716,12 @@ void Match::record(
             {"text", Json(std::move(text))},
             {"elapsed_ms", chosen ? optional_json(elapsed_ms) : Json()},
             {"overtime", Json(chosen && overtime)},
-            {"search", chosen ? search : Json()},
-            {"ponder", chosen ? ponder : Json()},
+            {"search", chosen ? std::move(search) : Json()},
+            {"ponder", chosen ? std::move(ponder) : Json()},
             {"history_index", Json(static_cast<std::uint64_t>(history_.size()))},
         }));
     }
+    history_.push_back(Snapshot{episode_->world(), episode_->terminal()});
 }
 
 std::string Match::result_value() const {
@@ -752,6 +737,7 @@ bool Match::analysis_visible() const noexcept {
 // A report made from a seat's knowledge of a card another seat could not identify is only
 // its presence to other seats until the game is finished.
 Json Match::visible_report(const Json& report, const std::uint8_t perspective) const {
+    if (!analysis_visible()) return Json();
     // A report restored from a player's export may already be withheld: it has no actor.
     const Json* actor = report.is_null() ? nullptr : report.find("actor");
     if (!actor || status_ == MatchStatus::Finished || !report.at("concealed").as_bool("concealed")
@@ -761,16 +747,27 @@ Json Match::visible_report(const Json& report, const std::uint8_t perspective) c
     return Json(Json::Object{{"kind", report.at("kind")}, {"seat", report.at("seat")}, {"concealed", true}});
 }
 
-Json Match::visible_step(const Json& step, const std::uint8_t perspective) const {
-    Json visible = step;
-    if (!analysis_visible()) {
-        visible.set("search", Json());
-        visible.set("ponder", Json());
-    } else {
-        visible.set("search", visible_report(step.at("search"), perspective));
-        visible.set("ponder", visible_report(step.at("ponder"), perspective));
+// Stream the immutable steps directly. Never deep-copy a search report just
+// to replace it with a redaction. Only the archive has no perspective.
+void Match::append_steps(std::string& out, const std::optional<std::uint8_t> perspective) const {
+    out += '[';
+    for (const Json& step : steps_) {
+        if (&step != &steps_.front()) out += ',';
+        if (!perspective || status_ == MatchStatus::Finished) {
+            step.dump_to(out);
+            continue;
+        }
+        out += '{';
+        for (const auto& [name, value] : step.as_object("step")) {
+            if (out.back() != '{') out += ',';
+            append_quoted(out, name);
+            out += ':';
+            if (name == "search" || name == "ponder") visible_report(value, *perspective).dump_to(out);
+            else value.dump_to(out);
+        }
+        out += '}';
     }
-    return visible;
+    out += ']';
 }
 
 Json Match::settings_value() const {
@@ -824,7 +821,7 @@ Json Match::thinking_value(const std::uint8_t perspective, const double now_ms) 
         {"elapsed_ms", thinking_since_ ? Json(static_cast<std::int64_t>(std::llround(now_ms - *thinking_since_)))
                                        : Json()},
         // The agent's view so far of the undecided decision, its own or the pondered one.
-        {"live", analysis_visible() ? visible_report(live_, perspective) : Json()},
+        {"live", visible_report(live_, perspective)},
         // A finished game's analysis of a reviewed position.
         {"review", visible_report(review_, perspective)},
     });
@@ -834,19 +831,22 @@ const std::string& Match::snapshot_json(const std::uint8_t perspective, const st
     std::vector<std::string>& rendered = rendered_[perspective];
     while (rendered.size() <= position) {
         const Snapshot& snapshot = history_[rendered.size()];
-        const auto seats = [](const std::vector<std::vector<std::uint16_t>>& lists) {
+        // Acquisitions are append-only. A snapshot's own counters delimit
+        // its prefixes, including forced claims, even on a first late read.
+        const auto seats = [&](const auto& lists, const auto count) {
             Json out = Json::array();
-            for (const auto& list : lists) {
+            for (std::size_t seat = 0; seat < lists.size(); ++seat) {
                 Json ids = Json::array();
-                for (const std::uint16_t id : list) ids.push(Json(id));
+                const auto length = snapshot.world.state.players[seat].*count;
+                for (std::size_t i = 0; i < length; ++i) ids.push(Json(lists[seat][i]));
                 out.push(std::move(ids));
             }
             return out;
         };
         std::string out = "{";
         raw_member(out, "board", board_json(observe(snapshot.world, perspective), catalog_, snapshot.terminal));
-        member(out, "nobles", seats(snapshot.nobles));
-        member(out, "purchases", seats(snapshot.purchases));
+        member(out, "nobles", seats(nobles_, &PlayerState::noble_count));
+        member(out, "purchases", seats(purchases_, &PlayerState::purchased_cards));
         rendered.push_back(out + '}');
     }
     return rendered[position];
@@ -877,10 +877,9 @@ std::string Match::state(
     raw_member(out, "choices", to_move ? choices_json(episode_->legal_choices(), episode_->world().state)
                                    : std::string("[]"));
     raw_member(out, "takes", to_move ? token_takes_json(episode_->world()) : std::string("[]"));
-    member(out, "last_search", analysis_visible() ? visible_report(last_search_, perspective) : Json());
-    Json log = Json::array();
-    for (const Json& step : steps_) log.push(visible_step(step, perspective));
-    member(out, "log", log);
+    member(out, "last_search", visible_report(last_search_, perspective));
+    out += R"(,"log":)";
+    append_steps(out, perspective);
     std::string history = "[";
     for (std::size_t position = 0; position < history_.size(); ++position) {
         if (position) history += ',';
@@ -892,9 +891,7 @@ std::string Match::state(
     return out + '}';
 }
 
-Json Match::log_value(const std::optional<std::uint8_t> perspective, const double now_ms) const {
-    Json steps = Json::array();
-    for (const Json& step : steps_) steps.push(perspective ? visible_step(step, *perspective) : step);
+std::string Match::log_value(const std::optional<std::uint8_t> perspective, const double now_ms) const {
     Json log(Json::Object{
         {"log_contract", Json(host_.log_contract)},
         {"log_schema", Json(kMatchLogSchema)},
@@ -911,21 +908,25 @@ Json Match::log_value(const std::optional<std::uint8_t> perspective, const doubl
     log.set("seats", seats_value());
     log.set("conditions", game().conditions);
     log.set("pauses", Json(pauses_));
-    log.set("steps", std::move(steps));
-    log.set("pending_elapsed_ms", episode_->is_terminal() ? Json() : Json(clock_.used_ms(now_ms)));
-    log.set("result", result_);
-    return log;
+    std::string out = log.dump();
+    out.pop_back();
+    out += R"(,"steps":)";
+    append_steps(out, perspective);
+    member(out, "pending_elapsed_ms", episode_->is_terminal() ? Json() : Json(clock_.used_ms(now_ms)));
+    member(out, "result", result_);
+    out += '}';
+    return out;
 }
 
 std::string Match::export_log(const std::uint8_t perspective, const double now_ms) {
     if (perspective >= settings_.seats.size()) reject("no such seat");
-    return log_value(perspective, now_ms).dump();
+    return log_value(perspective, now_ms);
 }
 
-std::string Match::archive_log(const double now_ms) { return log_value(std::nullopt, now_ms).dump(); }
+std::string Match::archive_log(const double now_ms) { return log_value(std::nullopt, now_ms); }
 
-std::string Match::export_text(const std::uint8_t perspective, const double now_ms) {
-    const Json log = log_value(perspective, now_ms);
+std::string Match::export_text(const std::uint8_t perspective, const double) {
+    if (perspective >= settings_.seats.size()) reject("no such seat");
     std::vector<std::string> names;
     for (const Seat& seat : settings_.seats) names.push_back(seat.name);
     std::string title;
@@ -935,7 +936,7 @@ std::string Match::export_text(const std::uint8_t perspective, const double now_
         + std::to_string(episode_seed_) + "); " + time_control_text(settings_.time_control)
         + "; analysis shown during play: " + (settings_.show_analysis ? "yes" : "no") + "; pauses "
         + std::to_string(pauses_) + "\n";
-    for (const Json& step : log.at("steps").as_array("steps")) {
+    for (const Json& step : steps_) {
         const Json& choice = step.at("choice");
         const bool forced = step.at("forced").as_bool("forced");
         if (forced && choice.at("phase").as_string("phase") == "cleanup") {
@@ -977,11 +978,20 @@ Json log_summary(const Json& log, const std::string_view log_contract) {
         reject("not a " + std::string(log_contract) + " log");
     }
     const Json& result = log.at("result");
+    // Validate every field needed by the later aggregate while failures can
+    // still be attributed to an individual archive file.
+    if (!result.is_null()) {
+        for (const Json& winner : result.at("winners").as_array("winners")) {
+            winner.as_uint("winner", 3);
+        }
+    }
     bool human = false;
     bool agent = false;
     Json seats = Json::array();
     for (const Json& seat : log.at("seats").as_array("seats")) {
         const std::string& kind = seat.at("kind").as_string("kind");
+        seat.at("seat").as_uint("seat", 3);
+        if (kind == "agent") seat.at("identity").as_string("identity");
         human = human || kind == "human";
         agent = agent || kind == "agent";
         seats.push(Json(Json::Object{

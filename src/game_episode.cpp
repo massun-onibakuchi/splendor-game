@@ -48,6 +48,7 @@ void TurnEpisode::apply(const TurnChoice choice, const bool forced) {
     } else if (played.draw) {
         step.blind_draw_tier = played.draw->tier;
     }
+    trace_.push_back(step);
     if (played.forced_cleanup) {
         TurnTraceStep cleanup;
         cleanup.choice = *played.forced_cleanup;
@@ -55,10 +56,7 @@ void TurnEpisode::apply(const TurnChoice choice, const bool forced) {
         cleanup.actor = step.actor;
         cleanup.forced = true;
         cleanup.noble_ids = step.noble_ids;
-        trace_.push_back(step);
         trace_.push_back(cleanup);
-    } else {
-        trace_.push_back(step);
     }
     if (terminal_) choices_.clear();
 }
@@ -93,8 +91,8 @@ std::vector<TurnTraceStep> TurnEpisode::drain_trace() {
 }
 
 void TurnEpisode::drain_trace(std::vector<TurnTraceStep>& out) {
-    out.assign(trace_.begin(), trace_.end());
-    trace_.clear();
+    out.clear();
+    trace_.swap(out);
 }
 
 PlayerView TurnEpisode::decided_view(const std::size_t index, const std::uint8_t observer) const {

@@ -1,10 +1,11 @@
-#include "splendor/primary.hpp"
+#include "splendor/choice.hpp"
 
-#include "splendor/detail/turn.hpp"
+#include <algorithm>
 
 #include <array>
 #include <charconv>
 #include <cstring>
+#include <stdexcept>
 
 namespace splendor {
 namespace {
@@ -54,6 +55,35 @@ public:
         number(static_cast<int>(*value));
     }
 
+    void primary(const Primary& value) {
+        text(primary_family_name(value.family));
+        text("|d=");
+        numbers(value.token_delta);
+        text("|p=");
+        numbers(value.payment);
+        text("|z=");
+        text(zone_name(value.family));
+        field("|t=", value.source_tier);
+        field("|s=", value.source_slot);
+        field("|o=", value.reserve_owner);
+        field("|r=", value.reserve_slot);
+        field("|c=", value.target_card_id);
+    }
+
+    std::string_view choice(const TurnChoice value) {
+        if (value.is_main()) {
+            text("main|");
+            primary(value.primary());
+        } else {
+            text("cleanup|d=");
+            numbers(value.returned());
+            text("|n=");
+            if (const auto slot = value.noble_slot()) number(*slot);
+            else text("-");
+        }
+        return view();
+    }
+
     std::string_view view() const {
         return {buffer_.data(), static_cast<std::size_t>(end_ - buffer_.data())};
     }
@@ -77,25 +107,32 @@ std::string_view primary_family_name(const PrimaryFamily family) {
     return {};
 }
 
-namespace detail {
+std::string_view decision_phase_name(const DecisionPhase phase) {
+    return phase == DecisionPhase::Main ? "main" : "cleanup";
+}
 
-void append_primary_key(std::string& output, const Primary& primary) {
+void detail::append_primary_key(std::string& output, const Primary& primary) {
     KeyWriter key;
-    key.text(primary_family_name(primary.family));
-    key.text("|d=");
-    key.numbers(primary.token_delta);
-    key.text("|p=");
-    key.numbers(primary.payment);
-    key.text("|z=");
-    key.text(zone_name(primary.family));
-    key.field("|t=", primary.source_tier);
-    key.field("|s=", primary.source_slot);
-    key.field("|o=", primary.reserve_owner);
-    key.field("|r=", primary.reserve_slot);
-    key.field("|c=", primary.target_card_id);
+    key.primary(primary);
     output += key.view();
 }
 
-}  // namespace detail
+void detail::append_choice_key(std::string& output, const TurnChoice& choice) {
+    output += KeyWriter{}.choice(choice);
+}
+
+std::string choice_key(const TurnChoice& choice) {
+    return std::string(KeyWriter{}.choice(choice));
+}
+
+const TurnChoice& find_choice(const std::vector<TurnChoice>& choices, const std::string_view action_key) {
+    const auto found = std::partition_point(choices.begin(), choices.end(), [&](const TurnChoice choice) {
+        return KeyWriter{}.choice(choice) < action_key;
+    });
+    if (found == choices.end() || KeyWriter{}.choice(*found) != action_key) {
+        throw std::invalid_argument("action key is not a legal choice of this decision: " + std::string(action_key));
+    }
+    return *found;
+}
 
 }  // namespace splendor

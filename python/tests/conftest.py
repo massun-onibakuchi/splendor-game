@@ -117,6 +117,7 @@ def board_archive(tmp_path_factory: pytest.TempPathFactory):
 def board_static(tmp_path_factory: pytest.TempPathFactory):
     static = tmp_path_factory.mktemp("board")
     (static / "index.html").write_text("<!doctype html><title>board</title>\n", encoding="utf-8")
+    (static / "replaceable.js").write_text("export {};", encoding="utf-8")
     (static / "app.js").write_text("export {};\n", encoding="utf-8")
     (static / "nested").mkdir()
     (static / "nested" / "hidden.js").write_text("export {};\n", encoding="utf-8")
@@ -138,3 +139,17 @@ def short_board_url(tmp_path_factory: pytest.TempPathFactory, board_static):
     yield f"http://127.0.0.1:{server.server_address[1]}/"
     server.shutdown()
     server.server_close()
+
+
+@pytest.fixture
+def human_match(tmp_path):
+    from splendor_game import Catalog
+    from splendor_play import Match
+
+    archive = Archive(tmp_path / "games", log_contract=MATCH_LOG_SCHEMA)
+    match = Match.create(Setup((), {2: Rules(MAX_GAME_PLIES)}), {
+        "seats": [{"kind": "human"}, {"kind": "human"}],
+        "time_control": {"kind": "bank", "seconds": 60}, "show_analysis": False, "seed": 7,
+    }, catalog=Catalog.standard(), agents=ScriptedAgent, archive=archive)
+    yield match, archive
+    match.close()

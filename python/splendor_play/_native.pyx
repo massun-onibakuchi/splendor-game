@@ -30,11 +30,12 @@ cdef extern from *:
         return Match::restore(catalog, splendor::play::parse_host(Json::parse(host)), Json::parse(log), now_ms)
             .release();
     }
-    // The pending job: kind is 0 move, 1 ponder, 2 review; position is -1 unless reviewing.
+    static std::string log_schema() { return std::string(splendor::play::kMatchLogSchema); }
+    // The pending job: position is -1 unless reviewing.
     struct Job {
         bool due{};
         std::uint64_t id{};
-        std::uint8_t kind{};
+        std::string kind;
         std::uint8_t seat{};
         std::uint8_t root_actor{};
         std::uint64_t revision{};
@@ -44,7 +45,7 @@ cdef extern from *:
     static Job job(const Match& match) {
         Job out;
         if (const auto& job = match.job()) {
-            out = {true, job->id, static_cast<std::uint8_t>(job->kind), job->seat, job->root_actor,
+            out = {true, job->id, std::string(job_name(job->kind)), job->seat, job->root_actor,
                    job->revision, job->position ? static_cast<std::int64_t>(*job->position) : -1,
                    job->concealed};
         }
@@ -64,12 +65,12 @@ cdef extern from *:
         return match.state(perspective, since < 0 ? std::nullopt : std::optional<std::uint64_t>(since), now_ms);
     }
     struct Seat {
-        std::uint8_t kind{};
+        std::string kind;
         std::string identity;
     };
     static std::vector<Seat> seats(const Match& match) {
         std::vector<Seat> out;
-        for (const auto& seat : match.seats()) out.push_back({static_cast<std::uint8_t>(seat.kind), seat.identity});
+        for (const auto& seat : match.seats()) out.push_back({std::string(kind_name(seat.kind)), seat.identity});
         return out;
     }
     static std::string catalog_view(const splendor::Catalog& catalog) {
@@ -77,12 +78,29 @@ cdef extern from *:
     }
     using SharedEpisode = std::shared_ptr<const splendor::TurnEpisode>;
     static SharedEpisode job_episode(const Match& match) { return match.job_episode(); }
-    static std::string summary(const std::string& log, const std::string& log_contract) {
-        return splendor::play::log_summary(Json::parse(log), log_contract).dump();
-    }
-    static std::string records(const std::string& summaries) {
-        return splendor::play::archive_records(Json::parse(summaries).as_array("summaries")).dump();
-    }
+    // Keep summaries native until the listing and aggregate are both ready.
+    class Listing {
+        Json::Array summaries;
+        std::string out = R"({"games":[)";
+        void append(const Json& game) {
+            if (out.back() != '[') out += ',';
+            game.dump_to(out);
+        }
+    public:
+        void add(const std::string& log, const std::string& contract) {
+            summaries.push_back(splendor::play::log_summary(Json::parse(log), contract));
+            append(summaries.back());
+        }
+        void unreadable(const std::string& id, const std::string& message) {
+            append(Json::Object{{"game_id", id}, {"unreadable", message}});
+        }
+        std::string finish() {
+            out += R"(],"records":)";
+            splendor::play::archive_records(summaries).dump_to(out);
+            out += '}';
+            return std::move(out);
+        }
+    };
     }  // namespace play_shim
     """
     cppclass NativeMatch "splendor::play::Match":
@@ -96,6 +114,7 @@ cdef extern from *:
         string export_log(uint8_t, double) except +
         string export_text(uint8_t, double) except +
         string archive_log(double) except +
+        cppbool unsaved()
         cppbool take_unsaved()
         const NativeTurnEpisode& episode()
         const GameClock& clock()
@@ -106,14 +125,14 @@ cdef extern from *:
     cppclass ShimJob "play_shim::Job":
         cppbool due
         uint64_t id
-        uint8_t kind
+        string kind
         uint8_t seat
         uint8_t root_actor
         uint64_t revision
         int64_t position
         cppbool concealed
     cppclass ShimSeat "play_shim::Seat":
-        uint8_t kind
+        string kind
         string identity
     NativeMatch* shim_create "play_shim::create"(const NativeCatalog&, const string&, const string&, uint64_t) except +
     NativeMatch* shim_restore "play_shim::restore"(const NativeCatalog&, const string&, const string&, double) except +
@@ -125,12 +144,15 @@ cdef extern from *:
     string shim_state "play_shim::state"(NativeMatch&, uint8_t, int64_t, double) except +
     vector[ShimSeat] shim_seats "play_shim::seats"(const NativeMatch&) except +
     string shim_catalog_view "play_shim::catalog_view"(const NativeCatalog&) except +
-    string shim_summary "play_shim::summary"(const string&, const string&) except +
-    string shim_records "play_shim::records"(const string&) except +
+    string shim_schema "play_shim::log_schema"() except +
+    cppclass Listing "play_shim::Listing":
+        Listing() except +
+        void add(const string&, const string&) except +
+        void unreadable(const string&, const string&) except +
+        string finish() except +
 
 
-_JOB_KINDS = ("move", "ponder", "review")
-_SEAT_KINDS = ("human", "agent")
+MATCH_LOG_SCHEMA = shim_schema().decode("ascii")
 
 
 def catalog_view(Catalog catalog not None):
@@ -138,14 +160,22 @@ def catalog_view(Catalog catalog not None):
     return shim_catalog_view(catalog._catalog[0]).decode("utf-8")
 
 
-def log_summary(str log, str log_contract):
-    """An archived log's listing entry, as JSON text."""
-    return shim_summary(log.encode("utf-8"), log_contract.encode("utf-8")).decode("utf-8")
+cdef class ArchiveListing:
+    """One native aggregation, independent of the log storage medium."""
+    cdef Listing _listing
+    cdef string _contract
 
+    def __cinit__(self, str log_contract):
+        self._contract = log_contract.encode("utf-8")
 
-def archive_records(str summaries):
-    """Each agent identity's record against humans, from a JSON array of summaries."""
-    return shim_records(summaries.encode("utf-8")).decode("utf-8")
+    def add(self, str log):
+        self._listing.add(log.encode("utf-8"), self._contract)
+
+    def unreadable(self, str game_id, str message):
+        self._listing.unreadable(game_id.encode("utf-8"), message.encode("utf-8"))
+
+    def finish(self):
+        return self._listing.finish().decode("utf-8")
 
 
 cdef class _SharedEpisode:
@@ -189,7 +219,7 @@ cdef class HostMatch:
     def seats(self):
         """Each seat's `(kind, identity)`, in seat order."""
         return tuple(
-            (_SEAT_KINDS[seat.kind], seat.identity.decode("utf-8")) for seat in shim_seats(self._match[0])
+            (seat.kind.decode("ascii"), seat.identity.decode("utf-8")) for seat in shim_seats(self._match[0])
         )
 
     @property
@@ -212,7 +242,7 @@ cdef class HostMatch:
             return None
         cdef NativeJob job = NativeJob.__new__(NativeJob)
         job.id = native.id
-        job.kind = _JOB_KINDS[native.kind]
+        job.kind = native.kind.decode("ascii")
         job.seat = native.seat
         job.root_actor = native.root_actor
         job.revision = native.revision
@@ -278,6 +308,9 @@ cdef class HostMatch:
 
     def archive_log(self, double now_ms):
         return self._match.archive_log(now_ms).decode("utf-8")
+
+    def unsaved(self):
+        return self._match.unsaved()
 
     def take_unsaved(self):
         return self._match.take_unsaved()

@@ -12,6 +12,7 @@ from pathlib import Path
 cdef extern from *:
     """
     #include "splendor/action_tree.hpp"
+    #include "splendor/action_space.hpp"
     #include "splendor/primary.hpp"
     #include "splendor/contracts.hpp"
     #include "splendor/catalog.hpp"
@@ -43,6 +44,13 @@ cdef extern from *:
         }
         return names;
     }
+    static std::vector<std::string> splendor_action_kind_names() {
+        std::vector<std::string> names;
+        for (int code = 0; code <= static_cast<int>(splendor::ActionKind::EndTurn); ++code) {
+            names.emplace_back(splendor::action_kind_name(static_cast<splendor::ActionKind>(code)));
+        }
+        return names;
+    }
     static std::vector<std::string> splendor_primary_family_names() {
         std::vector<std::string> names;
         for (int code = 0; code <= static_cast<int>(splendor::PrimaryFamily::PassForced); ++code) {
@@ -60,6 +68,7 @@ cdef extern from *:
     uint64_t splendor_derive64(uint64_t, const string&, const vector[uint64_t]&) except +
     vector[string] splendor_phase_names() except +
     vector[string] splendor_action_family_names() except +
+    vector[string] splendor_action_kind_names() except +
     vector[string] splendor_primary_family_names() except +
 
 cdef extern from "splendor/choice_columns.hpp" namespace "splendor":
@@ -83,6 +92,19 @@ cdef extern from "splendor/choice_columns.hpp" namespace "splendor":
     const uint16_t kNoChoiceCard
     const size_t kTokenColorCount
 
+cdef extern from "splendor/action_space.hpp" namespace "splendor":
+    cdef enum class ActionKind:
+        pass
+    cppclass ActionSpace:
+        vector[ActionKind] kind
+        vector[uint16_t] parent
+        vector[uint16_t] choice
+        vector[uint8_t] tokens
+        vector[uint16_t] card
+        vector[uint8_t] tier
+        vector[uint8_t] noble_slot
+    const uint16_t kNoAction
+
 cdef extern from "splendor/contracts.hpp" namespace "splendor":
     const uint8_t kMinPlayers
     const uint8_t kMaxPlayers
@@ -96,6 +118,9 @@ cdef extern from *:
     static void splendor_choice_columns(const splendor::TurnEpisode& episode,
                                         splendor::ChoiceColumns& out) {
         splendor::write_choice_columns(episode.legal_choices(), out);
+    }
+    static void splendor_action_space(const splendor::TurnEpisode& episode, splendor::ActionSpace& out) {
+        splendor::write_action_space(episode.legal_choices(), out);
     }
     static std::size_t splendor_choice_count(const splendor::TurnEpisode& episode) {
         return episode.legal_choices().size();
@@ -127,6 +152,7 @@ cdef extern from *:
     }
     """
     void splendor_choice_columns(const NativeTurnEpisode&, ChoiceColumns&) except +
+    void splendor_action_space(const NativeTurnEpisode&, ActionSpace&) except +
     size_t splendor_choice_count(const NativeTurnEpisode&)
     string splendor_phase(const NativeTurnEpisode&) except +
     vector[string] splendor_choice_keys(const NativeTurnEpisode&) except +
@@ -156,6 +182,8 @@ STANDARD_CATALOG = NATIVE_PREFIX / "share/splendor-game/standard-catalog-v1/cata
 PHASES = tuple(name.decode("ascii") for name in splendor_phase_names())
 ACTION_FAMILIES = tuple(name.decode("ascii") for name in splendor_action_family_names())
 PRIMARY_FAMILIES = tuple(name.decode("ascii") for name in splendor_primary_family_names())
+ACTION_KINDS = tuple(name.decode("ascii") for name in splendor_action_kind_names())
+NO_ACTION = kNoAction
 # The value of an absent `choice_table` field.
 NO_FIELD = kNoChoiceField
 NO_CARD = kNoChoiceCard
@@ -305,6 +333,30 @@ cdef class Episode:
             "eligible_nobles": _column(columns.eligible_nobles.data(), rows, "B", 1, (rows,)),
             "returned": _column(columns.returned.data(), rows * kTokenColorCount, "B", 1, wide),
             "noble_slot": _column(columns.noble_slot.data(), rows, "B", 1, (rows,)),
+        }
+
+    def action_space(self):
+        """Legal factors of the current decision as typed columns.
+
+        Start with rows where parent == NO_ACTION. Read ACTION_KINDS[kind],
+        six unsigned token counts, card, tier and noble_slot. A missing card
+        (NO_CARD) on a reserve means a blind draw. If choice == NO_ACTION,
+        continue with rows whose parent is the selected row. Otherwise pass
+        choice to select_index. Never carry a row across decisions or draws.
+        """
+        if self._episode.is_terminal():
+            raise ValueError("a finished episode has no decision")
+        cdef ActionSpace space
+        splendor_action_space(self._episode[0], space)
+        cdef size_t rows = space.kind.size()
+        return {
+            "kind": _column(space.kind.data(), rows, "B", 1, (rows,)),
+            "parent": _column(space.parent.data(), rows, "H", 2, (rows,)),
+            "choice": _column(space.choice.data(), rows, "H", 2, (rows,)),
+            "tokens": _column(space.tokens.data(), rows * kTokenColorCount, "B", 1, (rows, kTokenColorCount)),
+            "card": _column(space.card.data(), rows, "H", 2, (rows,)),
+            "tier": _column(space.tier.data(), rows, "B", 1, (rows,)),
+            "noble_slot": _column(space.noble_slot.data(), rows, "B", 1, (rows,)),
         }
 
     def is_terminal(self):

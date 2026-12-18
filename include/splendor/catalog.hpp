@@ -6,11 +6,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
-#include <vector>
+#include <string_view>
 
 namespace splendor {
-
-enum class Color : std::uint8_t { White, Blue, Green, Red, Black, Gold };
 
 namespace detail {
 class PurchaseSet;

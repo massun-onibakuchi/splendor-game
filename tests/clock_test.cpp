@@ -49,6 +49,23 @@ TEST(GameClockTest, TurnAllowanceIsFreshEveryTurn) {
     EXPECT_FALSE(clock.expired(29'999.0));
 }
 
+TEST(GameClockTest, RenewalPreservesLoggedTimeButNeverRefillsABank) {
+    splendor::GameClock clock({splendor::ClockKind::Turn, {1000, 2000}});
+    clock.run(0, 0, 0);
+    EXPECT_THROW(clock.renew_turn_allowance(), std::logic_error);
+    clock.stop(1100);
+    clock.renew_turn_allowance();
+    clock.run(0, 0, 1200);
+    EXPECT_EQ(clock.used_ms(1400), 1300);
+    EXPECT_EQ(clock.remaining_ms(0, 1400), 800);
+    clock.run(1, 1, 1400);
+    EXPECT_EQ(clock.remaining_ms(0, 1400), 1000);
+    splendor::GameClock timed(bank(1000));
+    timed.record(0, 0, 900);
+    EXPECT_THROW(timed.renew_turn_allowance(), std::logic_error);
+    EXPECT_EQ(timed.remaining_ms(0, 0), 100);
+}
+
 // Replaying logged turn-cumulative uses rebuilds the banks the live clock charged.
 TEST(GameClockTest, RecordedDecisionsRebuildTheBanks) {
     splendor::GameClock live(bank(60'000));

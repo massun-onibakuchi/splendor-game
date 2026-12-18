@@ -87,6 +87,9 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host);
 enum class MatchStatus : std::uint8_t { Ready, Running, Paused, Finished };
 enum class JobKind : std::uint8_t { Move, Ponder, Review };
 
+std::string_view kind_name(SeatKind kind);
+std::string_view job_name(JobKind kind);
+
 // The job a host should be running: an agent's own move, its pondering of a human's
 // decision, or a finished game's analysis of a reviewed position. `root_actor` is the
 // job's decision's actor; `concealed` says that actor held a card another seat could not
@@ -147,6 +150,9 @@ public:
     std::string export_text(std::uint8_t perspective, double now_ms);
     // The full, unredacted log an archive keeps.
     std::string archive_log(double now_ms);
+    // A synchronous writer tests unsaved(), then acknowledges with take_unsaved()
+    // only after its storage operation succeeds.
+    bool unsaved() const noexcept { return unsaved_; }
     // Whether the archive log changed since the previous call; a never-started match has none.
     bool take_unsaved() noexcept;
 
@@ -163,14 +169,10 @@ private:
     struct Snapshot {
         Decision world;
         std::optional<TerminalFacts> terminal;
-        std::vector<std::vector<std::uint16_t>> nobles;
-        std::vector<std::vector<std::uint16_t>> purchases;
     };
 
     Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std::string game_id,
           std::string started_at);
-    // Records the setup's steps and the first position.
-    void begin();
 
     std::uint64_t revision() const noexcept { return history_.size() - 1; }
     // This match's seat count's rules.
@@ -178,8 +180,8 @@ private:
     bool analysis_visible() const noexcept;
     bool concealed_actor(const State& state, std::uint8_t seat) const;
     Json visible_report(const Json& report, std::uint8_t perspective) const;
-    Json visible_step(const Json& step, std::uint8_t perspective) const;
-    Json log_value(std::optional<std::uint8_t> perspective, double now_ms) const;
+    void append_steps(std::string& out, std::optional<std::uint8_t> perspective) const;
+    std::string log_value(std::optional<std::uint8_t> perspective, double now_ms) const;
     Json settings_value() const;
     Json seats_value() const;
     Json clock_value(double now_ms) const;
@@ -189,16 +191,16 @@ private:
 
     void touch();
     void expire(double now_ms);
+    bool current_job(std::uint64_t id, double now_ms);
     void halt();
     void advance(double now_ms);
     void grant_cleanup();
     void launch(JobKind kind, std::uint8_t seat, double now_ms, std::optional<std::size_t> position = {});
     std::int64_t decided(double now_ms);
-    // Plays a legal choice by index or key, then logs it and the position it leads to.
-    void apply_choice(std::optional<std::size_t> index, std::string_view key,
-                      std::optional<std::int64_t> elapsed_ms, Json search, Json ponder, bool overtime);
-    void record(std::optional<std::int64_t> elapsed_ms, Json search, Json ponder, bool overtime);
-    void replay(const Json& log, double now_ms);
+    void apply_choice(std::size_t index, std::int64_t elapsed_ms, Json search, Json ponder, bool overtime);
+    void record(TraceReplay* replay, std::optional<std::int64_t> elapsed_ms = {},
+                Json search = {}, Json ponder = {}, bool overtime = false);
+    void replay(const Json& log, double now_ms, TraceReplay& verifier);
 
     const Catalog& catalog_;
     MatchHost host_;
@@ -208,7 +210,7 @@ private:
     std::uint64_t setup_seed_{};
     std::uint64_t episode_seed_{};
     std::shared_ptr<TurnEpisode> episode_;
-    std::optional<TraceReplay> replay_;
+    std::vector<TurnTraceStep> trace_;
     GameClock clock_;
     MatchStatus status_{MatchStatus::Ready};
     Json result_;

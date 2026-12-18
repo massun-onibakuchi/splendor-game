@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import threading
 from http import HTTPStatus
@@ -28,6 +29,11 @@ _CONTENT_TYPES = {
 _ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 # A restored log carries every search report; other bodies are a few hundred bytes.
 _MAX_BODY = 32 * 1024 * 1024
+
+def _open_asset(path: str, flags: int) -> int:
+    # Check at open time: an allowlisted file can be replaced after startup.
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
 
 
 def _assets(static: Path) -> dict[str, tuple[Path, str]]:
@@ -65,16 +71,46 @@ class _Host:
         self.lock = threading.Lock()
         # Every mutation holds this: creations never load two model sessions at once, and
         # no command reaches a match while it is being replaced.
-        self.commands = threading.Lock()
+        self._commands = threading.Lock()
+        self._closed = False
         self.match: Match | None = None
         self.match_id = 0
 
-    def new_match(self, request: Mapping[str, Any]) -> None:
+    def command(self, path: str, body: Mapping[str, Any]) -> bool:
+        """Serialize replacements, commands and shutdown, not HTTP responses."""
+        with self._commands:
+            if self._closed:
+                raise ValueError("the match host is closed")
+            if path == "/api/match":
+                self._new_match(body)
+            elif path == "/api/restore":
+                self._restore(body)
+            else:
+                match_id, match = self.current()
+                if body.get("match_id") != match_id:
+                    raise ValueError("this match has been replaced")
+                if path == "/api/start":
+                    match.start()
+                elif path == "/api/pause":
+                    match.pause()
+                elif path == "/api/resume":
+                    match.resume()
+                elif path == "/api/play":
+                    if type(body["revision"]) is not int:
+                        raise ValueError("revision must be an integer")
+                    match.play(body["key"], body["revision"])
+                elif path == "/api/analyze":
+                    match.analyze(body["history_index"])
+                else:
+                    return False
+            return True
+
+    def _new_match(self, request: Mapping[str, Any]) -> None:
         self._install(lambda: Match.create(
             self.setup, request, catalog=self.catalog, agents=self.agents, archive=self.archive,
         ))
 
-    def restore(self, request: Mapping[str, Any]) -> None:
+    def _restore(self, request: Mapping[str, Any]) -> None:
         """Restart a logged match, from an uploaded log or an archived game."""
         if set(request) not in ({"log"}, {"game_id"}):
             raise ValueError("restore needs exactly one of log or game_id")
@@ -93,16 +129,12 @@ class _Host:
         self._install(create)
 
     def _install(self, create: Any) -> None:
-        """Replace the match; the caller holds `commands`.
+        """Replace the match under the command lock.
 
         The current match is closed first: it stops searching, and its last archive write
         lands before a restored copy of the same game starts writing.
         """
-        with self.lock:
-            previous = self.match
-            self.match = None
-        if previous is not None:
-            previous.close()
+        self._close_match()
         match = create()
         with self.lock:
             self.match = match
@@ -115,8 +147,13 @@ class _Host:
             return self.match_id, self.match
 
     def close(self) -> None:
+        with self._commands:
+            self._closed = True
+            self._close_match()
+
+    def _close_match(self) -> None:
         with self.lock:
-            match = self.match
+            match, self.match = self.match, None
         if match is not None:
             match.close()
 
@@ -176,7 +213,13 @@ def _handler(
             url = urlparse(self.path)
             if url.path in assets:
                 path, content_type = assets[url.path]
-                self._send(HTTPStatus.OK, path.read_bytes(), content_type)
+                try:
+                    with open(path, "rb", opener=_open_asset) as asset:
+                        body = asset.read()
+                except OSError:
+                    self._error(HTTPStatus.NOT_FOUND, "not found")
+                    return
+                self._send(HTTPStatus.OK, body, content_type)
             elif url.path == "/api/config":
                 self._send(HTTPStatus.OK, versus.config, "application/json")
             elif url.path == "/api/state":
@@ -248,31 +291,9 @@ def _handler(
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError("the body must be a JSON object")
-                path = urlparse(self.path).path
-                with versus.commands:
-                    if path == "/api/match":
-                        versus.new_match(body)
-                    elif path == "/api/restore":
-                        versus.restore(body)
-                    else:
-                        match_id, match = versus.current()
-                        if body.get("match_id") != match_id:
-                            raise ValueError("this match has been replaced")
-                        if path == "/api/start":
-                            match.start()
-                        elif path == "/api/pause":
-                            match.pause()
-                        elif path == "/api/resume":
-                            match.resume()
-                        elif path == "/api/play":
-                            if type(body["revision"]) is not int:
-                                raise ValueError("revision must be an integer")
-                            match.play(body["key"], body["revision"])
-                        elif path == "/api/analyze":
-                            match.analyze(body["history_index"])
-                        else:
-                            self._error(HTTPStatus.NOT_FOUND, "not found")
-                            return
+                if not versus.command(urlparse(self.path).path, body):
+                    self._error(HTTPStatus.NOT_FOUND, "not found")
+                    return
             except (KeyError, OverflowError, TypeError, ValueError) as error:
                 self._error(HTTPStatus.CONFLICT, str(error))
                 return

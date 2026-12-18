@@ -83,11 +83,15 @@ hand them reconstructed or unchecked choices. Public `decision_choices` and
 ## Granularity-neutral choices
 
 A decision's legal choices are its leaves. Any staged policy is a law over those leaves:
-the engine never adds a decision for a consumer's staging. Two surfaces expose a
-decision's structure without parsing keys:
+the engine never adds a decision for a consumer's staging. Its native surfaces expose
+the structure without parsing keys:
 
 - the [action tree](staged-actions.md#action-tree) (`action_tree.hpp`): the engine's own
   family, intent and parameter grouping;
+- [`ActionSpace`](../../include/splendor/action_space.hpp) (`Episode.action_space()`): legal
+  factor paths to choice indexes. MAIN separates gains from returns and cards from
+  payments. CLEANUP separates returns from noble claims, after any draw. Selecting a
+  prefix restricts the next factor without advancing the game;
 - [`ChoiceColumns`](../../include/splendor/choice_columns.hpp) (`Episode.choice_table()` in
   Python): per-leaf columns in choice order — phase, tree family, intent and null take,
   primary family, net token delta, payment, tier, market and reserve slots, target card,

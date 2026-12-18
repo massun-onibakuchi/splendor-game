@@ -97,6 +97,21 @@ TEST(Observation, EveryDecisionCrossesTheBoundaryAsTheEpisodeHoldsIt) {
     EXPECT_GT(hidden, 0U) << "games must exercise concealed reserves";
 }
 
+// A finished game's final position crosses the boundary like any decision.
+TEST(Observation, FinalPositionsCrossTheBoundary) {
+    const Catalog catalog = load_catalog();
+    for (const std::uint8_t players : {2, 3, 4}) {
+        TurnEpisode episode(catalog, players, kCap, derive64(players, "setup"), derive64(players, "episode"));
+        while (!episode.is_terminal()) {
+            episode.select(derive64(episode.decision_seed(), "pick") % episode.legal_choices().size());
+        }
+        for (std::uint8_t seat = 0; seat < players; ++seat) {
+            expect_round_trip(seat_observation(episode.world(), seat, kCap), catalog);
+        }
+        expect_round_trip(public_observation(episode.world(), kCap), catalog);
+    }
+}
+
 // A world in which seat 1 conceals a card from seat 0 and from the public.
 Decision concealing_world(const Catalog& catalog) {
     State state = initial_state(catalog, 2, kCap, 5);
@@ -157,11 +172,23 @@ TEST(Observation, DecodingRejectsWhatNoObserverCouldHold) {
     rejected(owner, [](auto& bytes) { bytes[offset("reserve_concealed") + kReserveSlotsPerPlayer] = 2; });
     rejected(other, [](auto& bytes) { bytes[offset("reserve_card_id") + 1] = 0; });
     rejected(other, [](auto& bytes) { bytes[offset("unknown_card_bits") + 11] |= 0x80; });
-    // A finished game has no decision to observe: here the cap ends it at ply 2.
-    rejected(other, [](auto& bytes) {
+    // Games finish at MAIN: here the cap ends one at ply 2, which no CLEANUP follows.
+    const auto capped = [](auto& bytes) {
         bytes[offset("max_game_plies")] = 2;
         bytes[offset("max_game_plies") + 1] = 0;
         bytes[offset("game_ply")] = 2;
+    };
+    auto finished = other;
+    capped(finished);
+    EXPECT_TRUE(splendor::terminal_facts(decode_observation(finished, catalog).decision.state, 2));
+    rejected(other, [&](auto& bytes) {
+        capped(bytes);
+        bytes[offset("phase")] = static_cast<std::uint8_t>(DecisionPhase::Cleanup);
+    });
+    // No position lies past its cap.
+    rejected(other, [&](auto& bytes) {
+        capped(bytes);
+        bytes[offset("max_game_plies")] = 1;
     });
     EXPECT_THROW(decode_observation(std::span(other).first(kObservationBytes - 1), catalog), std::invalid_argument);
 

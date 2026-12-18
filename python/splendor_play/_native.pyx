@@ -25,10 +25,8 @@ cdef extern from *:
         return new Match(catalog, resolved, splendor::play::parse_settings(Json::parse(settings), resolved),
                          unix_ms);
     }
-    static Match* restore(const splendor::Catalog& catalog, const std::string& host,
-                          const std::string& log, double now_ms) {
-        return Match::restore(catalog, splendor::play::parse_host(Json::parse(host)), Json::parse(log), now_ms)
-            .release();
+    static Match* restore(const splendor::Catalog& catalog, const std::string& host, const std::string& log) {
+        return Match::restore(catalog, splendor::play::parse_host(Json::parse(host)), Json::parse(log)).release();
     }
     static std::string log_schema() { return std::string(splendor::play::kMatchLogSchema); }
     // position is -1 outside review.
@@ -135,7 +133,7 @@ cdef extern from *:
         string kind
         string identity
     NativeMatch* shim_create "play_shim::create"(const NativeCatalog&, const string&, const string&, uint64_t) except +
-    NativeMatch* shim_restore "play_shim::restore"(const NativeCatalog&, const string&, const string&, double) except +
+    NativeMatch* shim_restore "play_shim::restore"(const NativeCatalog&, const string&, const string&) except +
     ShimJob shim_job "play_shim::job"(const NativeMatch&)
     SharedEpisode shim_job_episode "play_shim::job_episode"(const NativeMatch&) except +
     void shim_play "play_shim::play"(NativeMatch&, const string&, uint64_t, double) except +
@@ -209,10 +207,10 @@ cdef class HostMatch:
         return match
 
     @staticmethod
-    def restore(Catalog catalog not None, str host, str log, double now_ms):
+    def restore(Catalog catalog not None, str host, str log):
         cdef HostMatch match = HostMatch.__new__(HostMatch)
         match.catalog = catalog
-        match._match = shim_restore(catalog._catalog[0], host.encode("utf-8"), log.encode("utf-8"), now_ms)
+        match._match = shim_restore(catalog._catalog[0], host.encode("utf-8"), log.encode("utf-8"))
         return match
 
     def seats(self):

@@ -11,10 +11,10 @@ tags: [specs, game, play]
 ## Scope
 
 [`splendor::play::Match`](../../include/splendor/play/match.hpp) owns match logic and
-rendering for human play on a local board or in the browser. Python and WebAssembly supply
-clocks, run jobs, persist logs and serve boards. The Python driver and its loopback server
-are a local development host; arena referees use the engine itself ([arena](arena.md)).
-Python depends only on `splendor_game` and the standard library.
+rendering for human play on a local board or in the browser, on top of one
+[`Referee`](arena.md) per match. Python and WebAssembly supply time, run jobs, persist logs and
+serve boards. The Python driver and its loopback server are a local development host, not an
+arena. Python depends only on `splendor_game` and the standard library.
 
 ## Seats and agents
 
@@ -31,11 +31,12 @@ moving and adjudicate expiry first. Composition and undo remain client-local.
 
 ## Clocks
 
-[Native clock](game-engine.md#match-clock-and-result). Fixed time renews at each
-exposed decision; new games use equal allowances, restored games keep logged ones.
-Humans flag or forfeit; agent search uses its timer. Banks forfeit. Forced steps and
-pondering are free. Pausing or restarting never refunds cumulative use. Close and
-replacement adjudicate expiry before archiving.
+The match's referee keeps [Fischer time](arena.md#time); the request's `time_control` is its
+`TimeControl` JSON, shared by every seat. `flag` marks late decisions for practice. Under
+`eliminate` this host ends the game when a seat runs out of time, which places that seat last.
+Agent search keeps its own timer. Forced steps and pondering are free. Pausing stops the
+referee's clock; pausing or restarting never refunds use. Close and replacement adjudicate time
+before archiving.
 
 ## Perspective and hidden cards
 
@@ -50,23 +51,24 @@ games assisted. Archives retain full reports.
 Derive setup/episode from the uint64 seed via `match-setup`/`match-episode`.
 Review never rewinds play: setup is position 0; only chosen moves advance positions.
 
-## Log `splendor-match-log-v1`
+## Log `splendor-match-log-v2`
 
-JSON is authoritative under `MatchHost::log_contract`; text is derived. The native
-schema binds setup, conditions, steps and result; `pending_elapsed_ms` is cumulative
-or null at termination. Replay verifies regenerated game facts, not presentation;
-then adopt clock and report evidence.
+JSON is authoritative under `MatchHost::log_contract`; text is derived. A log is the referee's
+[record](arena.md#records) with host facts (game id, start, match seed, seats, analysis
+setting, conditions, pauses) and each decision's reports. Steps and boards are regenerated
+presentation, never logged facts.
 
 ## Archive and restart
 
 Atomically persist full logs at start and each move, pause, resume, finish or close.
-Omit unstarted matches. Archive summaries separate ordinary human/agent results;
-count repeated identities once, winning only if one wins and no human does.
+Omit unstarted matches. Archive summaries separate ordinary human/agent results: finished,
+unassisted and without eliminations. Count repeated identities once; first place is an agent's
+win only if no human shares it.
 
-Restart requires matching contract, cap and offered identities, exact replay, and a
-reproduced terminal or clock result. Restore pending time no earlier than the last
-decision. Unfinished games reopen paused; finished games reopen for review. Serialize
-replacement: close and join old work before reading archives or starting its successor.
+Restart requires matching contracts, cap, match seed and offered identities, a record the
+referee restores, and reports for each of its decisions. Unfinished games reopen paused;
+finished games reopen for review. Serialize replacement: close and join old work before
+reading archives or starting its successor.
 
 ## Server
 

@@ -37,6 +37,16 @@ std::span<const T> head(const std::array<T, N>& values, const std::size_t count)
     return {values.data(), count};
 }
 
+// The rules outcome of a finished position; the match result adds eliminations and places.
+std::string terminal_json(const TerminalFacts& terminal) {
+    std::vector<std::uint8_t> winners;
+    for (std::uint8_t seat = 0; seat < terminal.player_count; ++seat) {
+        if (contains(terminal.winners, seat)) winners.push_back(seat);
+    }
+    return "{\"reason\":\"" + std::string(match_termination_name(match_termination(terminal.reason)))
+        + "\",\"winners\":" + json(winners) + '}';
+}
+
 // Format positive counts, or “nothing”.
 template <typename T>
 std::string token_list(const std::array<T, kTokenColorCount>& counts, const int sign = 1) {
@@ -96,7 +106,7 @@ std::string board_json(
             + ",\"noble_count\":" + json(player.noble_count)
             + ",\"reserves\":" + rendered + "]}";
     }
-    out += "],\"terminal\":" + (terminal ? match_result_json(match_result(*terminal)).dump() : std::string("null"));
+    out += "],\"terminal\":" + (terminal ? terminal_json(*terminal) : std::string("null"));
     return out + '}';
 }
 

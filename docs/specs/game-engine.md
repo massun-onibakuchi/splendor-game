@@ -1,6 +1,6 @@
 ---
 title: Game Engine
-description: Independent native Splendor execution, legal-choice surfaces, records, clocks and match adjudication.
+description: Independent native Splendor execution, module boundaries, legal-choice surfaces, the referee, Fischer clocks and placements.
 date: 2026-11-14
 status: active
 tags: [specs, game, architecture]
@@ -20,8 +20,12 @@ The Python distribution has no external runtime dependencies. `splendor_game` bi
 host. Native consumers `cimport splendor_game.engine` and link the library at
 `NATIVE_PREFIX`; never bridge native game values through Python objects or JSON within a
 process. Across processes, game knowledge travels only as
-[observations](observations.md#observation-encoding) and [records](#records). Renderings
-are presentation.
+[observations](observations.md#observation-encoding) and [records](arena.md#records).
+Renderings are presentation.
+
+`ctest` runs [`module_boundaries`](../../cmake/check_boundaries.cmake): the engine includes
+only itself and never `splendor/play`; the host includes only the engine and takes its clock
+from a `Referee`; `splendor_game` never imports `splendor_play`.
 
 Version each seat count's rules and the staged surface on behavior changes
 ([contracts.hpp](../../include/splendor/contracts.hpp)). Catalogs follow the standard
@@ -33,24 +37,32 @@ published seeds.
 
 Recorded and trusted execution agree given seeds and choices.
 [`TurnEpisode`](../../include/splendor/episode.hpp) borrows an immutable catalog, resolves
-chance and forced choices, and records typed steps without formatting. `view`,
+chance and forced choices, and traces typed steps without formatting. `view`,
 `decided_view` and `decided_world` expose current and historical knowledge; `world`,
 decided worlds and seeds are not agent input. The pending decision is number `decided()`.
 Current views and choice references expire at selection. Select by index or validate
-untrusted keys before mutation.
+untrusted keys before mutation. Public boundaries validate; `splendor/detail/` takes only
+engine decisions and their legal choices, reusing buffers without rescanning or formatting.
 
-[`TraceReplay`](../../include/splendor/replay.hpp) requires exactly the generated
-`RecordedStep` sequence. Regenerate descriptions and indexes. Public boundaries validate;
-`splendor/detail/` takes only engine decisions and their legal choices, reusing buffers
-without rescanning or formatting.
+## Refereed games
 
-## Records
+[`Referee`](../../include/splendor/referee.hpp) is the one implementation of a refereed game:
+an episode, its optional Fischer clock, decision numbers, eliminations, the end of play and the
+record ([arena](arena.md)). Hosts compose it and present its traced steps; they keep no clock
+or record of their own.
 
-A [`splendor-game-record-v1`](../../include/splendor/record.hpp) record is a game: its
-rules, staged-surface, seed and catalog identities, ply cap, seeds and exposed decisions'
-keys, with its `MatchResult` once decided. Replay accepts only this build's identities and
-legal keys, regenerates every position, and requires the replayed result or a timeout of
-the pending actor. Clocks, names and reports belong to hosts, keyed by decision number.
+## Clock and placements
+
+[`GameClock`](../../include/splendor/clock.hpp) keeps [Fischer time](arena.md#time) in host
+monotonic milliseconds and charges `run`/`stop` segments, not pauses or pondering. `record`
+restores a turn's recorded use without double charging, so a restored clock matches the live
+one. Clocks report expiry; the referee adjudicates it before accepting a key and never after a
+game ends.
+
+[`match_result`](../../include/splendor/match.hpp) holds a refereed game's final standings and
+eliminations, and `match_result_json` is its one JSON form. `match_placements` is the
+[finishing order](arena.md#eliminations-and-the-end-of-play) ratings read. The outcome law's
+`TerminalFacts`, winners and utilities stay the rules' result for training.
 
 ## Granularity-neutral choices
 
@@ -59,21 +71,6 @@ the pending actor. Clocks, names and reports belong to hosts, keyed by decision 
 advances play. `ActionSpace` exposes legal paths; `ChoiceColumns` exposes typed
 per-leaf buffers and absent-field sentinels, not Python objects per choice.
 Whole-turn planning composes staged transitions; cleanup is chosen after the draw.
-
-## Match clock and result
-
-[`GameClock`](../../include/splendor/clock.hpp) charges `run`/`stop` segments in host
-monotonic milliseconds, not pauses or pondering. MAIN and CLEANUP share ply and
-cumulative use; `record` restores stopped use without double charging. Banks charge
-once per completed turn, never increment, and always forfeit. Turn allowances flag
-or forfeit; renewal at a stopped decision sets the deadline to used time plus allowance.
-
-Adjudicate expiry without mutation before accepting a move; freeze finished games.
-Timeout never overrides a finished episode: only the timed-out seat loses.
-`MatchResult` and result utilities follow the [outcome law](staged-actions.md#game-rules);
-`match_result_json` is its one JSON form. `match_placements` ranks seats for ratings:
-equal seats share a place, cap-only termination ties all, and a timed-out seat finishes
-last. Agent time budgets do not adjudicate matches.
 
 ## Performance
 

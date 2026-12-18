@@ -10,8 +10,8 @@ import pytest
 
 from splendor_game import (
     ACTION_KINDS, NO_ACTION, OBSERVATION_BYTES, OBSERVATION_DTYPE, STANDARD_CATALOG,
-    ACTION_FAMILIES, NO_CARD, NO_FIELD, PHASES, PRIMARY_FAMILIES, Catalog, Clock, Episode,
-    Observation, derive64, replay_record,
+    ACTION_FAMILIES, NO_CARD, NO_FIELD, PHASES, PRIMARY_FAMILIES, Catalog, Episode,
+    Observation, Referee, TimeControl, derive64,
 )
 
 MAX_GAME_PLIES = 160
@@ -99,8 +99,9 @@ def test_index_selection_plays_the_key_selected_game() -> None:
         by_index.choice_table()
     with pytest.raises(ValueError, match="finished episode"):
         by_index.action_space()
-    with pytest.raises(ValueError, match="finished episode"):
-        by_index.observation(0)
+    final = by_index.observation(0)
+    assert final.finished and not final.acting and final.choices() == ()
+    assert Observation.from_bytes(by_index.catalog, final.to_bytes()) == final
 
 
 def test_an_episode_keeps_its_catalog_alive() -> None:
@@ -226,44 +227,67 @@ def test_observation_dtype_describes_the_bytes() -> None:
     assert [card for card in range(96) if bits[card // 8] >> (card % 8) & 1] == state["unknown_card_ids"]
 
 
-def test_records_replay_every_position_for_spectators() -> None:
-    episode = _episode(29, 3)
-    while episode.decided() < 12:
-        episode.select_index(episode.decision_seed() % episode.choice_count())
-    pending, undecided = replay_record(episode.catalog, episode.record())
-    assert undecided is None and pending.observation() == episode.observation()
-    _, timeout = replay_record(episode.catalog, episode.record(timed_out=True))
-    assert timeout.timed_out_seat == episode.current_player()
-    while not episode.is_terminal():
-        episode.select_index(episode.decision_seed() % episode.choice_count())
-    record = episode.record()
-    replayed, result = replay_record(episode.catalog, record)
-    assert result == episode.result() == replayed.result()
-    assert [replayed.decided_observation(index) for index in range(replayed.decided())] == [
-        episode.decided_observation(index) for index in range(episode.decided())]
+def _decide(referee: Referee, now_ms: float) -> None:
+    episode = referee.episode
+    keys = episode.choices()
+    key = keys[episode.decision_seed() % len(keys)]
+    assert referee.submit(episode.current_player(), referee.decision(), key, now_ms) is None
+
+
+def test_records_restore_every_position_for_spectators() -> None:
+    catalog = Catalog.standard()
+    referee = Referee(catalog, 3, MAX_GAME_PLIES, derive64(29, "setup"), derive64(29, "episode"),
+                      TimeControl(60_000, 2_000))
+    referee.run(0.0)
+    now = 0.0
+    while referee.decision() < 12:
+        now += 250.0
+        _decide(referee, now)
+    pending = Referee.restore(catalog, referee.record(now + 40.0))
+    assert not pending.running() and pending.result() is None
+    assert pending.episode.observation() == referee.episode.observation()
+    assert pending.clock.remaining_ms(1, now + 40.0) == referee.clock.remaining_ms(1, now + 40.0)
+    while not referee.finished():
+        now += 7.0
+        _decide(referee, now)
+    record = referee.record()
+    replayed = Referee.restore(catalog, record)
+    assert replayed.record() == record and replayed.result() == referee.result()
+    assert [replayed.episode.decided_observation(index) for index in range(replayed.decision())] == [
+        referee.episode.decided_observation(index) for index in range(referee.decision())]
+    final = replayed.episode.observation()
+    assert final.finished and final == referee.episode.observation()
     tampered = json.loads(record)
     tampered["decisions"][0] = "main|pass_forced|d=0,0,0,0,0,0|p=0,0,0,0,0,0|z=none"
     with pytest.raises(ValueError, match="not legal"):
-        replay_record(episode.catalog, json.dumps(tampered))
+        Referee.restore(catalog, json.dumps(tampered))
 
 
-def test_results_place_every_seat_and_timeouts_lose_alone() -> None:
-    episode = _episode(23, 3)
-    clock = Clock("bank", [100, 100, 100])
-    clock.run(episode.current_player(), episode.game_ply(), 0)
-    assert episode.adjudicate_timeout(clock, 99) is None
-    timeout = episode.adjudicate_timeout(clock, 100)
-    assert timeout.reason == "timeout" and timeout.timed_out_seat == 0
-    assert timeout.winners == (1, 2) and timeout.placements == (3, 1, 1)
-    assert timeout.utilities == (-0.5, 0.25, 0.25)
-    with pytest.raises(ValueError, match="unfinished"):
-        episode.result()
-    while not episode.is_terminal():
-        episode.select_index(episode.decision_seed() % episode.choice_count())
-    result = episode.result()
-    assert result.timed_out_seat is None
-    assert {seat for seat, place in enumerate(result.placements) if place == 1} == (
-        set(result.winners) or {0, 1, 2})
+def test_timeouts_eliminate_and_the_caller_decides_what_follows() -> None:
+    """A late key is refused and its seat eliminated; keys submitted for that seat keep the game
+    going until it is ended on its standings, where eliminated seats place last."""
+    catalog = Catalog.standard()
+    referee = Referee(catalog, 3, MAX_GAME_PLIES, 23, 24, TimeControl(100))
+    referee.run(0.0)
+    late = referee.episode.current_player()
+    key = referee.episode.choices()[0]
+    assert referee.submit(late, 0, key, 100.0) == "timed_out"
+    assert referee.eliminations() == ((late, "timeout", 0),)
+    assert referee.submit(late, 0, key, 150.0) is None
+    assert referee.overtime(0)
+    referee.end(150.0)
+    result = referee.result()
+    assert result.reason == "ended" and result.eliminated == (late,)
+    assert result.placements[late] == 3
+    assert referee.submit(late, referee.decision(), key, 200.0) == "finished"
+    assert Referee.restore(catalog, referee.record()).result() == result
+
+    practice = Referee(catalog, 2, MAX_GAME_PLIES, 23, 24, TimeControl(100, 0, "flag"))
+    practice.run(0.0)
+    assert practice.submit(practice.episode.current_player(), 0, practice.episode.choices()[0], 5_000.0) is None
+    assert practice.overtime(0) and practice.eliminations() == ()
+    with pytest.raises(ValueError):
+        TimeControl(0, 0)
 
 
 def test_catalog_identity_ignores_object_order_but_setup_requires_a_full_market(tmp_path):

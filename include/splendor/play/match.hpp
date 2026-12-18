@@ -1,8 +1,7 @@
 #pragma once
 
-#include "splendor/episode.hpp"
 #include "splendor/json.hpp"
-#include "splendor/replay.hpp"
+#include "splendor/referee.hpp"
 
 #include <cstdint>
 #include <map>
@@ -17,7 +16,7 @@
 namespace splendor::play {
 
 // Composers name persisted logs with MatchHost::log_contract.
-inline constexpr std::string_view kMatchLogSchema = "splendor-match-log-v1";
+inline constexpr std::string_view kMatchLogSchema = "splendor-match-log-v2";
 inline constexpr std::string_view kSetupSeedDomain = "match-setup";
 inline constexpr std::string_view kEpisodeSeedDomain = "match-episode";
 
@@ -57,11 +56,11 @@ struct Seat {
     bool ponder{};
 };
 
-// Request JSON: seats, time_control, show_analysis, seed. Seat 0 starts.
+// Request JSON: seats, time_control (the referee's), show_analysis, seed. Seat 0 starts.
 struct MatchSettings {
     std::vector<Seat> seats;
     std::uint64_t seed{};
-    Json time_control;
+    TimeControl time_control;
     bool show_analysis{};
 };
 
@@ -89,17 +88,16 @@ class Match {
 public:
     // Wall time names the game and UTC start.
     Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std::uint64_t unix_ms);
-    // Verify replay before adopting evidence. Unfinished games restart paused.
-    static std::unique_ptr<Match> restore(
-        const Catalog& catalog, MatchHost host, const Json& log, double now_ms);
+    // Verify the record before adopting reports. Unfinished games restart paused.
+    static std::unique_ptr<Match> restore(const Catalog& catalog, MatchHost host, const Json& log);
     Match(const Match&) = delete;
     Match& operator=(const Match&) = delete;
 
-    // `now_ms` is monotonic.
+    // `now_ms` is monotonic. A seat that runs out of time is eliminated and the game ends.
     void start(double now_ms);
     void pause(double now_ms);
     void resume(double now_ms);
-    // Adjudicate expiry before stopping.
+    // Adjudicate time before stopping.
     void close(double now_ms);
     void play(std::string_view action_key, std::uint64_t revision, double now_ms);
     // Null stops review analysis.
@@ -126,8 +124,8 @@ public:
     // Never-started matches have no log.
     bool take_unsaved() noexcept;
 
-    const TurnEpisode& episode() const noexcept { return *episode_; }
-    const GameClock& clock() const noexcept { return clock_; }
+    const TurnEpisode& episode() const noexcept { return referee_->episode(); }
+    const GameClock& clock() const noexcept { return *referee_->clock(); }
     const std::vector<Seat>& seats() const noexcept { return settings_.seats; }
     MatchStatus status() const noexcept { return status_; }
     std::uint64_t version() const noexcept { return version_; }
@@ -139,9 +137,14 @@ private:
         Decision world;
         std::optional<TerminalFacts> terminal;
     };
+    // A decision's agent reports: the deciding search and a ponder beside a human move.
+    struct Reports {
+        Json search;
+        Json ponder;
+    };
 
     Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std::string game_id,
-          std::string started_at);
+          std::string started_at, std::shared_ptr<Referee> referee);
 
     std::uint64_t revision() const noexcept { return history_.size() - 1; }
     const GameRules& game() const { return host_.game(settings_.seats.size()); }
@@ -150,6 +153,7 @@ private:
     Json visible_report(const Json& report, std::uint8_t perspective) const;
     void append_steps(std::string& out, std::optional<std::uint8_t> perspective) const;
     std::string log_value(std::optional<std::uint8_t> perspective, double now_ms) const;
+    Json result_value() const;
     Json settings_value() const;
     Json seats_value() const;
     Json clock_value(double now_ms) const;
@@ -161,31 +165,28 @@ private:
     bool current_job(std::uint64_t id, double now_ms);
     void halt();
     void advance(double now_ms);
-    void grant_cleanup();
     void launch(JobKind kind, std::uint8_t seat, double now_ms, std::optional<std::size_t> position = {});
-    std::int64_t decided(double now_ms);
-    void apply_choice(std::size_t index, std::int64_t elapsed_ms, Json search, Json ponder, bool overtime);
-    void record(TraceReplay* replay, std::optional<std::int64_t> elapsed_ms = {},
-                Json search = {}, Json ponder = {}, bool overtime = false);
-    void replay(const Json& log, double now_ms, TraceReplay& verifier);
+    // Present the referee's newest decision with its reports.
+    void decided(Json search, Json ponder);
+    // Turn newly traced steps into presentation steps.
+    void present();
 
     const Catalog& catalog_;
     MatchHost host_;
     MatchSettings settings_;
     std::string game_id_;
     std::string started_at_;
-    std::uint64_t setup_seed_{};
-    std::uint64_t episode_seed_{};
-    std::shared_ptr<TurnEpisode> episode_;
+    std::shared_ptr<Referee> referee_;
     std::vector<TurnTraceStep> trace_;
-    GameClock clock_;
     MatchStatus status_{MatchStatus::Ready};
-    Json result_;
     std::string error_;
     std::uint64_t version_{};
     std::uint64_t pauses_{};
     bool unsaved_{};
     Json::Array steps_;
+    // Decisions presented so far, and each decision's reports.
+    std::size_t presented_{};
+    std::vector<Reports> reports_;
     std::vector<Snapshot> history_;
     std::vector<std::vector<std::uint16_t>> nobles_;
     std::vector<std::vector<std::uint16_t>> purchases_;
@@ -204,7 +205,7 @@ private:
     std::shared_ptr<TurnEpisode> review_episode_;
 };
 
-// Rejects foreign contracts. Ordinary: finished human/agent, unassisted and no timeout.
+// Rejects foreign contracts. Ordinary: finished human/agent, unassisted and without eliminations.
 Json log_summary(const Json& log, std::string_view log_contract);
 // Aggregate ordinary human results by agent identity.
 Json archive_records(const Json::Array& summaries);

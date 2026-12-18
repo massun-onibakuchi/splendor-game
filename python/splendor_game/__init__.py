@@ -1,11 +1,11 @@
-"""Native Splendor engine, observations, records and clocks."""
+"""Native Splendor engine, observations, Fischer clocks and the referee of arena games."""
 from .engine import (
     ACTION_KINDS, NO_ACTION,
     ACTION_FAMILIES, CATALOG_CONTRACT, CATALOG_SHA256, GAME_CONTRACTS, GAME_RECORD_CONTRACT,
     MAX_PLAYERS, MIN_PLAYERS, NATIVE_PREFIX, NO_CARD, NO_FIELD, OBSERVATION_BYTES,
     OBSERVATION_CONTRACT, OBSERVATION_DTYPE, PHASES, PRIMARY_FAMILIES, SEED_CONTRACT,
-    STAGED_ACTION_CONTRACT, STANDARD_CATALOG, Catalog, Clock, Episode, Observation, Result,
-    derive64, replay_record,
+    STAGED_ACTION_CONTRACT, STANDARD_CATALOG, TIMEOUT_RULES, Catalog, Clock, Episode, MatchResult,
+    Observation, Referee, Result, TimeControl, derive64,
 )
 
 __all__ = [
@@ -13,6 +13,6 @@ __all__ = [
     "ACTION_FAMILIES", "CATALOG_CONTRACT", "CATALOG_SHA256", "GAME_CONTRACTS",
     "GAME_RECORD_CONTRACT", "MAX_PLAYERS", "MIN_PLAYERS", "NATIVE_PREFIX", "NO_CARD", "NO_FIELD",
     "OBSERVATION_BYTES", "OBSERVATION_CONTRACT", "OBSERVATION_DTYPE", "PHASES", "PRIMARY_FAMILIES",
-    "SEED_CONTRACT", "STAGED_ACTION_CONTRACT", "STANDARD_CATALOG", "Catalog", "Clock", "Episode",
-    "Observation", "Result", "derive64", "replay_record",
+    "SEED_CONTRACT", "STAGED_ACTION_CONTRACT", "STANDARD_CATALOG", "TIMEOUT_RULES", "Catalog", "Clock",
+    "Episode", "MatchResult", "Observation", "Referee", "Result", "TimeControl", "derive64",
 ]

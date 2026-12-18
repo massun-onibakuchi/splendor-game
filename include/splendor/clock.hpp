@@ -1,49 +1,58 @@
 #pragma once
 
+#include "splendor/json.hpp"
 #include "splendor/state.hpp"
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace splendor {
 
-// One positive allowance per seat: fresh each turn, or a bank without increment.
-enum class ClockKind : std::uint8_t { Turn, Bank };
+// What running out of time does: eliminates the seat, or only marks its late decision.
+enum class TimeoutRule : std::uint8_t { Eliminate, Flag };
+std::string_view timeout_rule_name(TimeoutRule rule);
 
+// Fischer time: each seat's bank starts at initial_ms and gains increment_ms when its turn starts.
+// MAIN and CLEANUP of one ply are one turn.
 struct TimeControl {
-    ClockKind kind{};
-    std::vector<std::uint64_t> allowance_ms;
-    // Empty means flag-only for Turn. Bank always forfeits.
-    std::vector<bool> forfeit_on_timeout{};
+    std::uint64_t initial_ms{};
+    std::uint64_t increment_ms{};
+    TimeoutRule timeout{TimeoutRule::Eliminate};
     bool operator==(const TimeControl&) const = default;
 };
 
 ValidationResult validate_time_control(const TimeControl& control);
+// `{initial_ms, increment_ms, timeout}`.
+Json time_control_json(const TimeControl& control);
+TimeControl parse_time_control(const Json& value);
 
-// Caller supplies monotonic milliseconds. MAIN and CLEANUP share time at one ply.
+// Caller supplies monotonic milliseconds. Use is whole milliseconds whenever the clock stops, and a
+// turn's use is charged when the next turn starts, so a clock rebuilt from recorded uses matches
+// the live one.
 class GameClock {
 public:
-    explicit GameClock(TimeControl control);
+    GameClock(const TimeControl& control, std::uint8_t player_count);
 
-    // Resume this ply without resetting; a new ply closes and charges the previous turn.
+    // Resume this ply's turn without resetting it; a new ply closes the previous turn.
     void run(std::uint8_t seat, std::uint32_t game_ply, double now_ms);
     void stop(double now_ms);
-    // Renew a stopped turn at a new decision, without resetting use. Not for banks.
-    void renew_turn_allowance();
-    // Restore cumulative use at a logged decision, staying stopped.
+    // Restore a turn's cumulative use at a recorded decision, staying stopped.
     void record(std::uint8_t seat, std::uint32_t game_ply, std::uint64_t used_ms);
 
     const TimeControl& control() const noexcept { return control_; }
     bool running() const noexcept { return since_.has_value(); }
     // No seat before the first turn.
     std::optional<std::uint8_t> actor() const noexcept { return actor_; }
+    // This turn's use.
     std::int64_t used_ms(double now_ms) const;
-    // Cumulative deadline since turn start.
+    // This turn's allowance: the seat's bank when the turn started, plus the increment.
     std::int64_t limit_ms() const;
     bool expired(double now_ms) const;
-    bool loses_on_time(std::uint8_t seat) const;
-    // Remaining time for this turn, or the seat's next turn.
+    // Expired under TimeoutRule::Eliminate.
+    bool lost_on_time(double now_ms) const;
+    // The actor's time left this turn; another seat's bank before its next increment.
     std::int64_t remaining_ms(std::uint8_t seat, double now_ms) const;
     // Earlier turns completed by the current seat, since setup.
     std::uint32_t own_turns() const;
@@ -53,10 +62,10 @@ private:
     double used(double now_ms) const;
 
     TimeControl control_;
-    // Turn deadlines include pre-renewal use; banks exclude ended turns.
-    std::vector<double> limits_;
+    std::vector<std::int64_t> banks_;
     std::optional<std::uint8_t> actor_;
     std::uint32_t game_ply_{};
+    std::int64_t limit_{};
     double used_{};
     std::optional<double> since_;
 };

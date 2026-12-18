@@ -2,7 +2,6 @@
 from libcpp.string cimport string
 from libcpp.vector cimport vector
 from libcpp.optional cimport optional
-from libcpp cimport bool as cppbool
 from libc.stdint cimport uint8_t, uint16_t, uint32_t, uint64_t, int64_t
 
 cdef extern from "splendor/state.hpp" namespace "splendor":
@@ -11,27 +10,26 @@ cdef extern from "splendor/state.hpp" namespace "splendor":
         string message
 
 cdef extern from "splendor/clock.hpp" namespace "splendor":
-    cdef enum class ClockKind:
-        Turn
-        Bank
-    cppclass TimeControl:
-        TimeControl() except +
-        ClockKind kind
-        vector[uint64_t] allowance_ms
-        vector[cppbool] forfeit_on_timeout
-    ValidationResult validate_time_control(const TimeControl&) except +
+    cdef enum class TimeoutRule:
+        Eliminate
+        Flag
+    cppclass NativeTimeControl "splendor::TimeControl":
+        NativeTimeControl() except +
+        uint64_t initial_ms
+        uint64_t increment_ms
+        TimeoutRule timeout
+    ValidationResult validate_time_control(const NativeTimeControl&) except +
     cppclass GameClock:
-        GameClock(TimeControl) except +
-        void run(uint8_t, uint32_t, double) except +
-        void stop(double)
-        void record(uint8_t, uint32_t, uint64_t) except +
+        GameClock(const NativeTimeControl&, uint8_t) except +
+        const NativeTimeControl& control()
         bint running()
         optional[uint8_t] actor()
         int64_t used_ms(double)
         int64_t limit_ms() except +
-        bint expired(double) except +
-        bint loses_on_time(uint8_t) except +
+        bint expired(double)
+        bint lost_on_time(double)
         int64_t remaining_ms(uint8_t, double) except +
+        uint32_t own_turns() except +
 
 cdef extern from "splendor/catalog.hpp" namespace "splendor":
     cppclass NativeCatalog "splendor::Catalog":
@@ -66,11 +64,17 @@ cdef extern from "splendor/episode.hpp" namespace "splendor":
         size_t decided()
         NativeDecision decided_world(size_t) except +
 
-# One allowance per seat; kind is turn or bank.
-cdef TimeControl time_control(str kind, allowance_ms, forfeit_on_timeout=*) except *
-
 cdef class Catalog:
     cdef NativeCatalog* _catalog
+
+# Fischer time; native_time_control gives downstream clocks its native value.
+cdef class TimeControl:
+    cdef readonly uint64_t initial_ms
+    cdef readonly uint64_t increment_ms
+    cdef readonly str timeout
+    cdef tuple _fields(self)
+
+cdef NativeTimeControl native_time_control(TimeControl control)
 
 # Borrowed agent views are read-only; _owner keeps native objects alive.
 cdef class Episode:
@@ -78,8 +82,9 @@ cdef class Episode:
     cdef readonly Catalog catalog
     cdef object _owner
 
+# Read-only views of a host's clock.
 cdef class Clock:
-    cdef GameClock* _clock
+    cdef const GameClock* _clock
     cdef object _owner
 
 # An observation keeps its catalog alive.

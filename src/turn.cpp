@@ -232,11 +232,13 @@ SlotMask cleanup_nobles(const State& state, const Catalog& catalog) {
 ValidationResult detail::validate_decision_state(
     const Decision& decision,
     const std::uint32_t max_game_plies,
-    const Catalog& catalog) {
+    const Catalog& catalog,
+    const bool allow_terminal) {
     const State& state = decision.state;
     switch (decision.phase) {
+        // Turns end at MAIN, so a finished game's final position is a MAIN state.
         case DecisionPhase::Main:
-            return validate_state(state, max_game_plies, catalog);
+            return validate_state(state, max_game_plies, catalog, !allow_terminal);
         case DecisionPhase::Cleanup: {
             if (const ValidationResult validation = validate_state(
                     state, max_game_plies, catalog, true, StateBoundary::Intermediate);

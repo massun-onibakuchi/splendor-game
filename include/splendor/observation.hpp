@@ -10,8 +10,9 @@
 #include <span>
 #include <string_view>
 
-// One pending decision as a seat or the public knows it: the form game knowledge takes across
-// a process boundary (docs/specs/observations.md#observation-encoding).
+// One position, the pending decision or a finished game's final position, as a seat or the public
+// knows it: the form game knowledge takes across a process boundary
+// (docs/specs/observations.md#observation-encoding).
 namespace splendor {
 
 inline constexpr std::string_view kObservationContract = "splendor-observation-v1";
@@ -28,7 +29,7 @@ struct Observation {
 Observation seat_observation(const Decision& decision, std::uint8_t observer, std::uint32_t max_game_plies);
 Observation public_observation(const Decision& decision, std::uint32_t max_game_plies);
 
-// A valid pending decision whose knowledge is exactly its observer's.
+// A valid pending decision or final position whose knowledge is exactly its observer's.
 ValidationResult validate_observation(const Observation& observation, const Catalog& catalog);
 
 // Fixed-width bytes, little-endian and field-major: one encoding per observation. Absent IDs,

@@ -147,7 +147,8 @@ def human_match(tmp_path):
     archive = Archive(tmp_path / "games", log_contract=MATCH_LOG_SCHEMA)
     match = Match.create(Setup((), {2: Rules(MAX_GAME_PLIES)}), {
         "seats": [{"kind": "human"}, {"kind": "human"}],
-        "time_control": {"kind": "bank", "seconds": 60}, "show_analysis": False, "seed": 7,
+        "time_control": {"initial_ms": 60_000, "increment_ms": 0, "timeout": "eliminate"},
+        "show_analysis": False, "seed": 7,
     }, catalog=Catalog.standard(), agents=ScriptedAgent, archive=archive)
     yield match, archive
     match.close()

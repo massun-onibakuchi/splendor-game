@@ -119,8 +119,8 @@ Observation public_observation(const Decision& decision, const std::uint32_t max
 
 ValidationResult validate_observation(const Observation& observation, const Catalog& catalog) {
     const State& state = observation.decision.state;
-    ValidationResult result =
-        detail::validate_decision_state(observation.decision, observation.max_game_plies, catalog);
+    ValidationResult result = detail::validate_decision_state(
+        observation.decision, observation.max_game_plies, catalog, /*allow_terminal=*/true);
     if (!result) return result;
     if (observation.observer && *observation.observer >= state.player_count) {
         return ValidationResult{false, "observer seat is out of range"};

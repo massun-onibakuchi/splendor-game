@@ -1,9 +1,9 @@
 # distutils: language = c++
-"""Native game, observation and clock bindings."""
+"""Native game, observation, clock and referee bindings."""
 from libcpp.string cimport string
 from libcpp.vector cimport vector
 from libcpp.optional cimport optional
-from libc.stdint cimport int8_t, uint8_t, uint16_t, uint32_t, uint64_t
+from libc.stdint cimport int8_t, int64_t, uint8_t, uint16_t, uint32_t, uint64_t
 from libc.string cimport memcpy
 from cpython.bytes cimport PyBytes_AS_STRING, PyBytes_FromStringAndSize
 
@@ -17,7 +17,7 @@ cdef extern from *:
     #include "splendor/contracts.hpp"
     #include "splendor/catalog.hpp"
     #include "splendor/observation.hpp"
-    #include "splendor/record.hpp"
+    #include "splendor/referee.hpp"
     #include "splendor/seed.hpp"
     #include "splendor/turn.hpp"
     static splendor::Catalog* splendor_load_catalog(const std::string& path) {
@@ -141,6 +141,27 @@ cdef extern from "splendor/contracts.hpp" namespace "splendor":
 cdef extern from "splendor/observation.hpp" namespace "splendor":
     const size_t kObservationBytes
 
+cdef extern from "splendor/referee.hpp" namespace "splendor":
+    cppclass GameSetup:
+        uint8_t player_count
+        uint32_t max_game_plies
+        uint64_t setup_seed
+        uint64_t episode_seed
+    cppclass NativeReferee "splendor::Referee":
+        NativeReferee(const NativeCatalog&, const GameSetup&, optional[NativeTimeControl]) except +
+        const NativeTurnEpisode& episode()
+        size_t decision()
+        bint running()
+        bint finished()
+        bint eliminated(uint8_t) except +
+        int64_t elapsed_ms(size_t) except +
+        bint overtime(size_t) except +
+        void run(double) except +
+        void stop(double)
+        bint adjudicate(double) except +
+        bint forfeit(uint8_t, double) except +
+        void end(double) except +
+
 cdef extern from *:
     """
     #include "splendor/episode.hpp"
@@ -179,7 +200,6 @@ cdef extern from *:
     }
     static splendor::Observation splendor_episode_observation(
         const splendor::TurnEpisode& episode, std::optional<std::uint8_t> observer) {
-        if (episode.is_terminal()) throw std::invalid_argument("a finished episode has no decision");
         return splendor_observe(episode.world(), observer, episode.max_game_plies());
     }
     static splendor::Observation splendor_decided_observation(
@@ -200,12 +220,17 @@ cdef extern from *:
     static splendor::Observation splendor_parse_observation(const std::string& text, const splendor::Catalog& catalog) {
         return splendor::parse_observation(splendor::Json::parse(text), catalog);
     }
+    static bool splendor_observation_finished(const splendor::Observation& observation) {
+        return splendor::terminal_facts(observation.decision.state, observation.max_game_plies).has_value();
+    }
+    // A finished position has no choices; elsewhere only the acting seat's observation does.
     static std::vector<splendor::TurnChoice> splendor_observation_choices(
         const splendor::Observation& observation, const splendor::Catalog& catalog) {
+        std::vector<splendor::TurnChoice> choices;
+        if (splendor_observation_finished(observation)) return choices;
         if (observation.observer != observation.decision.state.current_player) {
             throw std::invalid_argument("only the acting seat's observation has legal choices");
         }
-        std::vector<splendor::TurnChoice> choices;
         splendor::detail::legal_choices(observation.decision, catalog, choices);
         return choices;
     }
@@ -226,48 +251,73 @@ cdef extern from *:
         std::vector<int> winners;
         std::vector<int> final_prestige;
         std::vector<int> purchased_cards;
-        int timed_out_seat{-1};
         std::vector<double> utilities;
-        std::vector<int> placements;
     };
-    static SplendorResult splendor_result(const splendor::MatchResult& result) {
-        SplendorResult out;
-        out.reason = splendor::match_termination_name(result.reason);
-        const auto utilities = splendor::match_utilities(result);
-        const auto placements = splendor::match_placements(result);
-        for (std::uint8_t seat = 0; seat < result.player_count; ++seat) {
-            if (splendor::contains(result.winners, seat)) out.winners.push_back(seat);
-            out.final_prestige.push_back(result.final_prestige[seat]);
-            out.purchased_cards.push_back(result.purchased_cards[seat]);
-            out.utilities.push_back(utilities[seat]);
-            out.placements.push_back(placements[seat]);
-        }
-        if (result.timed_out_seat) out.timed_out_seat = *result.timed_out_seat;
-        return out;
-    }
     static SplendorResult splendor_episode_result(const splendor::TurnEpisode& episode) {
         if (!episode.terminal()) throw std::invalid_argument("an unfinished episode has no result");
-        return splendor_result(splendor::match_result(*episode.terminal()));
-    }
-    static std::optional<SplendorResult> splendor_episode_timeout(
-        const splendor::TurnEpisode& episode, const splendor::GameClock& clock, double now_ms) {
-        const std::optional<splendor::MatchResult> timeout = episode.adjudicate_timeout(clock, now_ms);
-        if (!timeout) return std::nullopt;
-        return splendor_result(*timeout);
-    }
-    static std::string splendor_game_record(const splendor::TurnEpisode& episode, bool timed_out) {
-        return splendor::game_record(episode, timed_out).dump();
-    }
-    struct SplendorReplay {
-        splendor::TurnEpisode* episode{};
-        std::optional<SplendorResult> result;
-    };
-    static SplendorReplay splendor_replay_record(const std::string& text, const splendor::Catalog& catalog) {
-        splendor::ReplayedRecord replayed = splendor::replay_record(splendor::Json::parse(text), catalog);
-        SplendorReplay out;
-        if (replayed.result) out.result = splendor_result(*replayed.result);
-        out.episode = replayed.episode.release();
+        const splendor::TerminalFacts& terminal = *episode.terminal();
+        SplendorResult out;
+        out.reason = splendor::match_termination_name(splendor::match_termination(terminal.reason));
+        const auto utilities = splendor::terminal_utilities(terminal);
+        for (std::uint8_t seat = 0; seat < terminal.player_count; ++seat) {
+            if (splendor::contains(terminal.winners, seat)) out.winners.push_back(seat);
+            out.final_prestige.push_back(terminal.final_prestige[seat]);
+            out.purchased_cards.push_back(terminal.purchased_cards[seat]);
+            out.utilities.push_back(utilities[seat]);
+        }
         return out;
+    }
+    struct SplendorMatchResult {
+        std::string reason;
+        std::vector<int> final_prestige;
+        std::vector<int> purchased_cards;
+        std::vector<int> eliminated;
+        std::vector<int> placements;
+    };
+    static std::optional<SplendorMatchResult> splendor_referee_result(const splendor::Referee& referee) {
+        if (!referee.result()) return std::nullopt;
+        const splendor::MatchResult& result = *referee.result();
+        SplendorMatchResult out;
+        out.reason = splendor::match_termination_name(result.reason);
+        const auto placements = splendor::match_placements(result);
+        for (std::uint8_t seat = 0; seat < result.player_count; ++seat) {
+            out.final_prestige.push_back(result.final_prestige[seat]);
+            out.purchased_cards.push_back(result.purchased_cards[seat]);
+            out.placements.push_back(placements[seat]);
+        }
+        for (const splendor::Elimination& elimination : referee.eliminations()) out.eliminated.push_back(elimination.seat);
+        return out;
+    }
+    struct SplendorElimination {
+        int seat{};
+        std::string cause;
+        std::size_t decision{};
+    };
+    static std::vector<SplendorElimination> splendor_referee_eliminations(const splendor::Referee& referee) {
+        std::vector<SplendorElimination> out;
+        for (const splendor::Elimination& elimination : referee.eliminations()) {
+            out.push_back({elimination.seat, std::string(splendor::elimination_cause_name(elimination.cause)),
+                           elimination.decision});
+        }
+        return out;
+    }
+    static const splendor::GameClock* splendor_referee_clock(const splendor::Referee& referee) {
+        return referee.clock() ? &*referee.clock() : nullptr;
+    }
+    // Empty when accepted.
+    static std::string splendor_referee_submit(
+        splendor::Referee& referee, std::uint8_t seat, std::size_t decision, const std::string& key, double now_ms) {
+        const std::optional<splendor::Refusal> refusal = referee.submit(seat, decision, key, now_ms);
+        return refusal ? std::string(splendor::refusal_name(*refusal)) : std::string();
+    }
+    static std::string splendor_referee_record(const splendor::Referee& referee, std::optional<double> now_ms) {
+        return referee.record(now_ms).dump();
+    }
+    static splendor::Referee* splendor_referee_restore(const std::string& text, const splendor::Catalog& catalog) {
+        return splendor::Referee::restore(catalog, splendor::Json::parse(text)).release();
+    }
+    static std::string splendor_timeout_name(splendor::TimeoutRule rule) {
+        return std::string(splendor::timeout_rule_name(rule));
     }
     """
     void splendor_choice_columns(const vector[NativeTurnChoice]&, ChoiceColumns&) except +
@@ -282,6 +332,7 @@ cdef extern from *:
     NativeObservation splendor_decode_observation(const unsigned char*, size_t, const NativeCatalog&) except +
     string splendor_observation_json(const NativeObservation&) except +
     NativeObservation splendor_parse_observation(const string&, const NativeCatalog&) except +
+    bint splendor_observation_finished(const NativeObservation&) except +
     vector[NativeTurnChoice] splendor_observation_choices(const NativeObservation&, const NativeCatalog&) except +
     uint8_t splendor_observation_phase(const NativeObservation&)
     uint8_t splendor_observation_actor(const NativeObservation&)
@@ -292,16 +343,25 @@ cdef extern from *:
         vector[int] winners
         vector[int] final_prestige
         vector[int] purchased_cards
-        int timed_out_seat
         vector[double] utilities
-        vector[int] placements
     SplendorResult splendor_episode_result(const NativeTurnEpisode&) except +
-    optional[SplendorResult] splendor_episode_timeout(const NativeTurnEpisode&, const GameClock&, double) except +
-    string splendor_game_record(const NativeTurnEpisode&, bint) except +
-    cppclass SplendorReplay:
-        NativeTurnEpisode* episode
-        optional[SplendorResult] result
-    SplendorReplay splendor_replay_record(const string&, const NativeCatalog&) except +
+    cppclass SplendorMatchResult:
+        string reason
+        vector[int] final_prestige
+        vector[int] purchased_cards
+        vector[int] eliminated
+        vector[int] placements
+    optional[SplendorMatchResult] splendor_referee_result(const NativeReferee&) except +
+    cppclass SplendorElimination:
+        int seat
+        string cause
+        size_t decision
+    vector[SplendorElimination] splendor_referee_eliminations(const NativeReferee&) except +
+    const GameClock* splendor_referee_clock(const NativeReferee&)
+    string splendor_referee_submit(NativeReferee&, uint8_t, size_t, const string&, double) except +
+    string splendor_referee_record(const NativeReferee&, optional[double]) except +
+    NativeReferee* splendor_referee_restore(const string&, const NativeCatalog&) except +
+    string splendor_timeout_name(TimeoutRule)
 
 MIN_PLAYERS = kMinPlayers
 MAX_PLAYERS = kMaxPlayers
@@ -328,6 +388,9 @@ ACTION_KINDS = tuple(name.decode("ascii") for name in splendor_action_kind_names
 NO_ACTION = kNoAction
 NO_FIELD = kNoChoiceField
 NO_CARD = kNoChoiceCard
+# What running out of time does: eliminate the seat, or only mark its late decision.
+TIMEOUT_RULES = (splendor_timeout_name(TimeoutRule.Eliminate).decode("ascii"),
+                 splendor_timeout_name(TimeoutRule.Flag).decode("ascii"))
 
 OBSERVATION_BYTES = kObservationBytes
 
@@ -355,24 +418,6 @@ def derive64(root, str domain, coordinates=()):
     for coordinate in coordinates:
         native.push_back(coordinate)
     return splendor_derive64(seed, domain.encode("utf-8"), native)
-
-
-cdef TimeControl time_control(str kind, allowance_ms, forfeit_on_timeout=()) except *:
-    cdef TimeControl control
-    if kind == "turn":
-        control.kind = ClockKind.Turn
-    elif kind == "bank":
-        control.kind = ClockKind.Bank
-    else:
-        raise ValueError("time control kind must be turn or bank")
-    for milliseconds in allowance_ms:
-        control.allowance_ms.push_back(milliseconds)
-    for forfeit in forfeit_on_timeout:
-        control.forfeit_on_timeout.push_back(forfeit)
-    cdef ValidationResult result = validate_time_control(control)
-    if not result.valid:
-        raise ValueError(result.message.decode("utf-8"))
-    return control
 
 
 cdef object _column(const void* data, size_t count, str fmt, size_t itemsize, tuple shape):
@@ -444,7 +489,7 @@ cdef Observation _observation(NativeObservation native, Catalog catalog):
 
 cdef int _require_owned(Episode episode) except -1:
     if episode._owner is not None:
-        raise ValueError("a view of a host's episode cannot change it")
+        raise ValueError("a view of a referee's episode cannot change it")
     return 0
 
 
@@ -482,15 +527,57 @@ cdef class Catalog:
         return self._catalog.payload_sha256().decode("ascii")
 
 
+cdef class TimeControl:
+    """Fischer time: each seat's bank starts at initial_ms and gains increment_ms as its turn
+    starts. Running out eliminates the seat ("eliminate") or only marks its late decision ("flag")."""
+
+    def __init__(self, uint64_t initial_ms, uint64_t increment_ms=0, str timeout="eliminate"):
+        cdef ValidationResult result
+        if timeout not in TIMEOUT_RULES:
+            raise ValueError("timeout must be eliminate or flag")
+        self.initial_ms = initial_ms
+        self.increment_ms = increment_ms
+        self.timeout = timeout
+        result = validate_time_control(native_time_control(self))
+        if not result.valid:
+            raise ValueError(result.message.decode("utf-8"))
+
+    def __eq__(self, other):
+        if not isinstance(other, TimeControl):
+            return NotImplemented
+        return self._fields() == (<TimeControl>other)._fields()
+
+    def __hash__(self):
+        return hash(self._fields())
+
+    def __repr__(self):
+        return f"TimeControl({self.initial_ms}, {self.increment_ms}, {self.timeout!r})"
+
+    cdef tuple _fields(self):
+        return (self.initial_ms, self.increment_ms, self.timeout)
+
+
+cdef NativeTimeControl native_time_control(TimeControl control):
+    cdef NativeTimeControl native
+    native.initial_ms = control.initial_ms
+    native.increment_ms = control.increment_ms
+    native.timeout = TimeoutRule.Eliminate if control.timeout == TIMEOUT_RULES[0] else TimeoutRule.Flag
+    return native
+
+
+cdef TimeControl _time_control(const NativeTimeControl& native):
+    return TimeControl(native.initial_ms, native.increment_ms,
+                       TIMEOUT_RULES[0] if native.timeout == TimeoutRule.Eliminate else TIMEOUT_RULES[1])
+
+
 cdef class Result:
-    """How a game ended. Seat tuples hold the seated seats; `placements` rank them for ratings."""
+    """How a finished episode ended under the game's outcome law: winners and seat utilities, none
+    at the ply cap. Seat tuples hold the seated seats."""
     cdef readonly str reason
     cdef readonly tuple winners
     cdef readonly tuple final_prestige
     cdef readonly tuple purchased_cards
-    cdef readonly object timed_out_seat
     cdef readonly tuple utilities
-    cdef readonly tuple placements
 
     def __eq__(self, other):
         if not isinstance(other, Result):
@@ -502,11 +589,10 @@ cdef class Result:
 
     def __repr__(self):
         return (f"Result(reason={self.reason!r}, winners={self.winners!r}, "
-                f"final_prestige={self.final_prestige!r}, placements={self.placements!r})")
+                f"final_prestige={self.final_prestige!r})")
 
     cdef tuple _fields(self):
-        return (self.reason, self.winners, self.final_prestige, self.purchased_cards,
-                self.timed_out_seat, self.utilities, self.placements)
+        return (self.reason, self.winners, self.final_prestige, self.purchased_cards, self.utilities)
 
 
 cdef Result _result(const SplendorResult& native):
@@ -515,15 +601,41 @@ cdef Result _result(const SplendorResult& native):
     result.winners = tuple(native.winners)
     result.final_prestige = tuple(native.final_prestige)
     result.purchased_cards = tuple(native.purchased_cards)
-    result.timed_out_seat = None if native.timed_out_seat < 0 else native.timed_out_seat
     result.utilities = tuple(native.utilities)
-    result.placements = tuple(native.placements)
     return result
 
 
+cdef class MatchResult:
+    """How a refereed game finished, for ratings: `placements` rank seats never eliminated first,
+    later eliminations ahead of earlier ones, then prestige, then fewer purchased cards; equal seats
+    share a place. `eliminated` lists seats in elimination order; `reason` is `ended` when the
+    referee ended the game before a terminal position."""
+    cdef readonly str reason
+    cdef readonly tuple final_prestige
+    cdef readonly tuple purchased_cards
+    cdef readonly tuple eliminated
+    cdef readonly tuple placements
+
+    def __eq__(self, other):
+        if not isinstance(other, MatchResult):
+            return NotImplemented
+        return self._fields() == (<MatchResult>other)._fields()
+
+    def __hash__(self):
+        return hash(self._fields())
+
+    def __repr__(self):
+        return (f"MatchResult(reason={self.reason!r}, placements={self.placements!r}, "
+                f"eliminated={self.eliminated!r})")
+
+    cdef tuple _fields(self):
+        return (self.reason, self.final_prestige, self.purchased_cards, self.eliminated, self.placements)
+
+
 cdef class Observation:
-    """A pending decision as a seat or the public (observer None) knows it: what a referee
-    sends and a participant decodes (`splendor-observation-v1`). Decoding validates."""
+    """A position, the pending decision or a finished game's final position, as a seat or the
+    public (observer None) knows it: what a referee sends and a participant decodes
+    (`splendor-observation-v1`). Decoding validates."""
 
     def __init__(self):
         raise TypeError("observations come from an Episode, from_bytes or from_json")
@@ -566,9 +678,14 @@ cdef class Observation:
         return splendor_observation_actor(self._observation)
 
     @property
+    def finished(self):
+        """Whether this is a finished game's final position."""
+        return splendor_observation_finished(self._observation)
+
+    @property
     def acting(self):
         """Whether the observer decides here, so the observation has legal choices."""
-        return self.observer == self.current_player
+        return not self.finished and self.observer == self.current_player
 
     @property
     def game_ply(self):
@@ -579,15 +696,19 @@ cdef class Observation:
         return self._observation.max_game_plies
 
     def choices(self):
-        """The acting seat's legal keys, in the referee's choice order."""
+        """The acting seat's legal keys, in the referee's choice order; none once finished."""
         return _keys(splendor_observation_choices(self._observation, self.catalog._catalog[0]))
 
     def choice_table(self):
         """`Episode.choice_table` of the acting seat's decision."""
+        if self.finished:
+            raise ValueError("a finished game has no decision")
         return _choice_table(splendor_observation_choices(self._observation, self.catalog._catalog[0]))
 
     def action_space(self):
         """`Episode.action_space` of the acting seat's decision."""
+        if self.finished:
+            raise ValueError("a finished game has no decision")
         return _action_space(splendor_observation_choices(self._observation, self.catalog._catalog[0]))
 
     def __eq__(self, other):
@@ -656,7 +777,7 @@ cdef class Episode:
         return _action_space(self._episode.legal_choices())
 
     def observation(self, observer=None):
-        """The pending decision as `observer`, a seat or None for the public, knows it."""
+        """The current position, pending or final, as `observer`, a seat or None for the public, knows it."""
         return _observation(splendor_episode_observation(self._episode[0], _observer(observer)), self.catalog)
 
     def write_observation(self, unsigned char[::1] out not None, observer=None):
@@ -682,18 +803,8 @@ cdef class Episode:
         return bool(self._episode.is_terminal())
 
     def result(self):
-        """The finished game's Result."""
+        """The finished episode's Result."""
         return _result(splendor_episode_result(self._episode[0]))
-
-    def adjudicate_timeout(self, Clock clock not None, double now_ms):
-        """The pending actor's timeout Result under `clock`, or None."""
-        cdef optional[SplendorResult] timeout = splendor_episode_timeout(self._episode[0], clock._clock[0], now_ms)
-        return _result(timeout.value()) if timeout.has_value() else None
-
-    def record(self, bint timed_out=False):
-        """`splendor-game-record-v1` JSON that replays this game, with its result once decided;
-        `timed_out` records the pending actor's loss on time."""
-        return splendor_game_record(self._episode[0], timed_out).decode("utf-8")
 
     def select(self, str action_key):
         """Reject invalid keys without mutation."""
@@ -706,43 +817,139 @@ cdef class Episode:
         self._episode.select(index)
 
 
-def replay_record(Catalog catalog not None, str record):
-    """A recorded game replayed and verified: its Episode at the recorded position, and its
-    Result or None while undecided."""
-    cdef SplendorReplay replayed = splendor_replay_record(record.encode("utf-8"), catalog._catalog[0])
-    cdef Episode episode = Episode.__new__(Episode)
-    episode.catalog = catalog
-    episode._episode = replayed.episode
-    return episode, (_result(replayed.result.value()) if replayed.result.has_value() else None)
+cdef class Referee:
+    """One refereed game (docs/specs/arena.md): decisions by number, Fischer time adjudicated
+    before any key, eliminations as match facts and the record that replays it. Starts stopped.
+    An eliminated seat stays in the game: decide for it through submit, or end() the game."""
+    cdef NativeReferee* _referee
+    cdef readonly Catalog catalog
+
+    def __init__(self, Catalog catalog not None, uint8_t player_count, uint32_t max_game_plies,
+                 uint64_t setup_seed, uint64_t episode_seed, TimeControl time_control=None):
+        cdef GameSetup setup
+        cdef optional[NativeTimeControl] control
+        if self._referee != NULL:
+            raise ValueError("a referee is constructed once")
+        setup.player_count = player_count
+        setup.max_game_plies = max_game_plies
+        setup.setup_seed = setup_seed
+        setup.episode_seed = episode_seed
+        if time_control is not None:
+            control.emplace(native_time_control(time_control))
+        self.catalog = catalog
+        self._referee = new NativeReferee(catalog._catalog[0], setup, control)
+
+    def __dealloc__(self):
+        del self._referee
+
+    @staticmethod
+    def restore(Catalog catalog not None, str record):
+        """A `splendor-game-record-v1` game replayed and verified: stopped at its pending decision,
+        or finished."""
+        cdef Referee referee = Referee.__new__(Referee)
+        referee.catalog = catalog
+        referee._referee = splendor_referee_restore(record.encode("utf-8"), catalog._catalog[0])
+        return referee
+
+    @property
+    def episode(self):
+        """Read-only positions, legal choices and history."""
+        return episode_view(&self._referee.episode(), self.catalog, self)
+
+    @property
+    def clock(self):
+        """Read-only clock, or None for an untimed game."""
+        cdef const GameClock* clock = splendor_referee_clock(self._referee[0])
+        return None if clock == NULL else clock_view(clock, self)
+
+    def decision(self):
+        """The pending decision's number: the decisions made so far."""
+        return self._referee.decision()
+
+    def running(self):
+        return self._referee.running()
+
+    def finished(self):
+        return self._referee.finished()
+
+    def result(self):
+        """The finished game's MatchResult, or None."""
+        cdef optional[SplendorMatchResult] native = splendor_referee_result(self._referee[0])
+        if not native.has_value():
+            return None
+        cdef MatchResult result = MatchResult.__new__(MatchResult)
+        result.reason = native.value().reason.decode("ascii")
+        result.final_prestige = tuple(native.value().final_prestige)
+        result.purchased_cards = tuple(native.value().purchased_cards)
+        result.eliminated = tuple(native.value().eliminated)
+        result.placements = tuple(native.value().placements)
+        return result
+
+    def eliminations(self):
+        """`(seat, cause, decision)` per elimination in order; cause is `timeout` or `forfeit`."""
+        return tuple(
+            (entry.seat, entry.cause.decode("ascii"), entry.decision)
+            for entry in splendor_referee_eliminations(self._referee[0])
+        )
+
+    def eliminated(self, uint8_t seat):
+        return self._referee.eliminated(seat)
+
+    def elapsed_ms(self, size_t decision):
+        """A timed game's charged time on a made decision."""
+        return self._referee.elapsed_ms(decision)
+
+    def overtime(self, size_t decision):
+        """Whether a made decision came after its seat's time ran out."""
+        return self._referee.overtime(decision)
+
+    def run(self, double now_ms):
+        """Start or resume the pending decision's clock; submissions are accepted while running."""
+        self._referee.run(now_ms)
+
+    def stop(self, double now_ms):
+        self._referee.stop(now_ms)
+
+    def adjudicate(self, double now_ms):
+        """Eliminate the pending actor once its time has run out; True when this call did."""
+        return self._referee.adjudicate(now_ms)
+
+    def submit(self, uint8_t seat, size_t decision, str key, double now_ms):
+        """Apply `key` for `seat` at decision number `decision` after adjudicating time. Returns
+        None when accepted, else why it was refused: finished, stopped, timed_out, stale_decision,
+        not_actor or illegal_key."""
+        cdef string refusal = splendor_referee_submit(
+            self._referee[0], seat, decision, key.encode("utf-8"), now_ms)
+        return refusal.decode("ascii") if refusal.size() else None
+
+    def forfeit(self, uint8_t seat, double now_ms):
+        """Eliminate a seat still in play, such as on resignation or a lost connection."""
+        return self._referee.forfeit(seat, now_ms)
+
+    def end(self, double now_ms):
+        """End the game before a terminal position, on its standings."""
+        self._referee.end(now_ms)
+
+    def record(self, now_ms=None):
+        """The `splendor-game-record-v1` JSON; a running clock needs `now_ms`. Its seeds fix every
+        draw: publish it only once the game is finished."""
+        cdef optional[double] now
+        cdef double moment
+        if now_ms is not None:
+            moment = now_ms
+            now.emplace(moment)
+        return splendor_referee_record(self._referee[0], now).decode("utf-8")
 
 
 cdef class Clock:
-    """Turn or bank clock; one allowance per seat. Caller supplies monotonic milliseconds."""
+    """A read-only view of a referee's Fischer clock. Caller supplies monotonic milliseconds."""
 
-    def __init__(self, str kind, allowance_ms, forfeit_on_timeout=()):
-        if self._clock != NULL:
-            raise ValueError("a clock is constructed once")
-        self._clock = new GameClock(time_control(kind, allowance_ms, forfeit_on_timeout))
+    def __init__(self):
+        raise TypeError("clocks are views of a referee's or host's clock")
 
-    def __dealloc__(self):
-        if self._owner is None:
-            del self._clock
-
-    def run(self, uint8_t seat, uint32_t game_ply, double now_ms):
-        if self._owner is not None:
-            raise ValueError("a view of a host's clock cannot change it")
-        self._clock.run(seat, game_ply, now_ms)
-
-    def stop(self, double now_ms):
-        if self._owner is not None:
-            raise ValueError("a view of a host's clock cannot change it")
-        self._clock.stop(now_ms)
-
-    def record(self, uint8_t seat, uint32_t game_ply, uint64_t used_ms):
-        """Restore stopped turn-cumulative use."""
-        if self._owner is not None:
-            raise ValueError("a view of a host's clock cannot change it")
-        self._clock.record(seat, game_ply, used_ms)
+    @property
+    def time_control(self):
+        return _time_control(self._clock.control())
 
     def running(self):
         return self._clock.running()
@@ -752,19 +959,23 @@ cdef class Clock:
         return seat.value() if seat.has_value() else None
 
     def used_ms(self, double now_ms):
+        """This turn's use."""
         return self._clock.used_ms(now_ms)
 
     def limit_ms(self):
+        """This turn's allowance: the bank when the turn started, plus the increment."""
         return self._clock.limit_ms()
 
     def expired(self, double now_ms):
         return self._clock.expired(now_ms)
 
-    def loses_on_time(self, uint8_t seat):
-        return self._clock.loses_on_time(seat)
-
     def remaining_ms(self, uint8_t seat, double now_ms):
+        """The actor's time left this turn; another seat's bank before its next increment."""
         return self._clock.remaining_ms(seat, now_ms)
+
+    def own_turns(self):
+        """Earlier turns completed by the current seat."""
+        return self._clock.own_turns()
 
 
 cdef Episode episode_view(const NativeTurnEpisode* episode, Catalog catalog, object owner):
@@ -777,6 +988,6 @@ cdef Episode episode_view(const NativeTurnEpisode* episode, Catalog catalog, obj
 
 cdef Clock clock_view(const GameClock* clock, object owner):
     cdef Clock view = Clock.__new__(Clock)
-    view._clock = <GameClock*>clock
+    view._clock = clock
     view._owner = owner
     return view

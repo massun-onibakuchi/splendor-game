@@ -1,6 +1,5 @@
 #pragma once
 
-#include "splendor/match.hpp"
 #include "splendor/turn.hpp"
 #include "splendor/detail/episode.hpp"
 
@@ -56,8 +55,6 @@ public:
     std::uint8_t current_player() const noexcept { return decision_.state.current_player; }
     bool is_terminal() const noexcept { return terminal_.has_value(); }
     const std::optional<TerminalFacts>& terminal() const noexcept { return terminal_; }
-    // Only a pending actor can time out.
-    std::optional<MatchResult> adjudicate_timeout(const GameClock& clock, double now_ms) const;
 
     // Applies the choice and ensuing forced steps.
     void select(std::size_t choice_index);

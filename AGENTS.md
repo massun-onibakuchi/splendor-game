@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Native Splendor engine and practical-play host (`include/`, `src/`, C++20), its Cython
-binding (`python/splendor_game`) and the host's Python driver (`python/splendor_play`).
+binding and SDK for arena referees and participants (`python/splendor_game`), and the
+host's Python driver (`python/splendor_play`).
 
 ## Environment
 
@@ -15,6 +16,9 @@ binding (`python/splendor_game`) and the host's Python driver (`python/splendor_
 
 - **Independent.** Nothing here imports, links or names model, search, feature, training
   or experiment code. Consumers build on the engine.
+- **One engine for referee and participants.** Knowledge crosses a process boundary only
+  as the versioned observation and record encodings, which decode, validated, to the same
+  engine values. Hosts and arenas compose the engine and add no rules.
 - **Trusted fast paths** stay in `splendor/detail/` and trust only engine-produced inputs.
 - **Fast paths stay native.** No Python object per choice or per state on any bulk path;
   expose buffers. Measure engine changes with `benchmarks/playout_benchmark.cpp`; a

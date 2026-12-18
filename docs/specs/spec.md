@@ -1,6 +1,6 @@
 ---
 title: Specs
-description: Canonical index for the Splendor engine and practical-play contracts.
+description: Canonical index for the Splendor engine, its arena boundary and practical-play contracts.
 date: 2026-11-14
 status: active
 tags: [specs]
@@ -13,7 +13,8 @@ a requirement; SHOULD allows a justified deviation.
 
 | Contract | Owner |
 | --- | --- |
-| Execution and adjudication | [Game engine](game-engine.md) |
+| Execution, adjudication and records | [Game engine](game-engine.md) |
 | Rules and choices | [Staged actions](staged-actions.md) |
-| Seat knowledge | [Observations](observations.md) |
-| Hosting and persistence | [Practical play](play.md) |
+| Seat and public knowledge, observations | [Observations](observations.md) |
+| Referees and remote participants | [Arena boundary](arena.md) |
+| Human play hosting and persistence | [Practical play](play.md) |

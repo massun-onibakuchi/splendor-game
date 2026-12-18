@@ -1,6 +1,6 @@
 ---
 title: Game Engine
-description: Independent native Splendor execution, legal-choice surfaces, clocks and match adjudication.
+description: Independent native Splendor execution, legal-choice surfaces, records, clocks and match adjudication.
 date: 2026-11-14
 status: active
 tags: [specs, game, architecture]
@@ -15,21 +15,27 @@ exports `splendor::game`, `splendor::play` and `SplendorGame_CATALOG`; subdirect
 consumers use `SPLENDOR_GAME_CATALOG`. Share the engine's JSON and SHA-256 and
 `splendor::play`'s host and renderer; do not duplicate them.
 
-The Python distribution has no external runtime dependencies. Native consumers
-`cimport splendor_game.engine` and link the library at `NATIVE_PREFIX`; never bridge
-native game values through Python objects or JSON. Renderings are presentation.
+The Python distribution has no external runtime dependencies. `splendor_game` binds
+`splendor::game` alone, the SDK of referees and participants; `splendor_play` adds the
+host. Native consumers `cimport splendor_game.engine` and link the library at
+`NATIVE_PREFIX`; never bridge native game values through Python objects or JSON within a
+process. Across processes, game knowledge travels only as
+[observations](observations.md#observation-encoding) and [records](#records). Renderings
+are presentation.
 
 Version each seat count's rules and the staged surface on behavior changes
 ([contracts.hpp](../../include/splendor/contracts.hpp)). Catalogs follow the standard
-shape; identity is declared contract plus canonical SHA-256, pinned by digest.
-Seeds depend on `SPLENDOR_GAME_SEED_NAMESPACE`; match the build tag of published seeds.
+shape, from a file or text; identity is declared contract plus canonical SHA-256, pinned
+by digest. Seeds depend on `SPLENDOR_GAME_SEED_NAMESPACE`; match the build tag of
+published seeds.
 
 ## Game execution
 
 Recorded and trusted execution agree given seeds and choices.
 [`TurnEpisode`](../../include/splendor/episode.hpp) borrows an immutable catalog, resolves
-chance and forced choices, and records typed steps without formatting. `view` and
-`decided_view` expose current and historical seat knowledge; `world` is not agent input.
+chance and forced choices, and records typed steps without formatting. `view`,
+`decided_view` and `decided_world` expose current and historical knowledge; `world`,
+decided worlds and seeds are not agent input. The pending decision is number `decided()`.
 Current views and choice references expire at selection. Select by index or validate
 untrusted keys before mutation.
 
@@ -37,6 +43,14 @@ untrusted keys before mutation.
 `RecordedStep` sequence. Regenerate descriptions and indexes. Public boundaries validate;
 `splendor/detail/` takes only engine decisions and their legal choices, reusing buffers
 without rescanning or formatting.
+
+## Records
+
+A [`splendor-game-record-v1`](../../include/splendor/record.hpp) record is a game: its
+rules, staged-surface, seed and catalog identities, ply cap, seeds and exposed decisions'
+keys, with its `MatchResult` once decided. Replay accepts only this build's identities and
+legal keys, regenerates every position, and requires the replayed result or a timeout of
+the pending actor. Clocks, names and reports belong to hosts, keyed by decision number.
 
 ## Granularity-neutral choices
 
@@ -56,8 +70,10 @@ or forfeit; renewal at a stopped decision sets the deadline to used time plus al
 
 Adjudicate expiry without mutation before accepting a move; freeze finished games.
 Timeout never overrides a finished episode: only the timed-out seat loses.
-`MatchResult` and result utilities follow the [outcome law](staged-actions.md#game-rules).
-Agent time budgets do not adjudicate matches.
+`MatchResult` and result utilities follow the [outcome law](staged-actions.md#game-rules);
+`match_result_json` is its one JSON form. `match_placements` ranks seats for ratings:
+equal seats share a place, cap-only termination ties all, and a timed-out seat finishes
+last. Agent time budgets do not adjudicate matches.
 
 ## Performance
 

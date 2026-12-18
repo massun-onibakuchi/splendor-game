@@ -33,8 +33,9 @@ struct Noble {
 // Identity: declared contract and SHA-256 of the RFC 8785 payload.
 class Catalog {
 public:
-    // Validates standard shape and dense IDs.
+    // Validates standard shape and dense IDs, from a file or JSON text.
     static Catalog load(const std::filesystem::path& path);
+    static Catalog parse(std::string_view text);
 
     const Card& card(const std::uint16_t id) const {
         if (id >= cards_.size()) [[unlikely]] throw_unknown_card();

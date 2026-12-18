@@ -1,6 +1,7 @@
 #include "splendor/episode.hpp"
 #include "splendor/match.hpp"
 #include "splendor/replay.hpp"
+#include "splendor/seed.hpp"
 
 #include <gtest/gtest.h>
 
@@ -63,6 +64,33 @@ TEST(MatchTest, MultiplayerTimeoutLosesForTheTimedOutSeatAlone) {
     EXPECT_EQ(result->player_count, 3);
     EXPECT_EQ(result->winners, 0b101);
     EXPECT_EQ(match_utilities(*result), (std::array<double, kMaxPlayers>{0.25, -0.5, 0.25, 0.0}));
+    EXPECT_EQ(match_placements(*result), (std::array<std::uint8_t, kMaxPlayers>{1, 3, 1, 0}));
+}
+
+// Places refine the winners for ratings: the outcome law orders every seat, equals share a
+// place, and the winners are exactly the first place.
+TEST(MatchTest, PlacementsRankEverySeatUnderTheOutcomeLaw) {
+    using namespace splendor;
+    const MatchResult finished{
+        MatchTermination::TargetScoreEqualTurns, 4, 0b1001, {15, 15, 12, 15}, {10, 12, 5, 10}, std::nullopt};
+    EXPECT_EQ(match_placements(finished), (std::array<std::uint8_t, kMaxPlayers>{1, 3, 4, 1}));
+    const MatchResult capped{MatchTermination::MaxGamePlies, 3, 0, {9, 4, 7}, {3, 1, 2}, std::nullopt};
+    EXPECT_EQ(match_placements(capped), (std::array<std::uint8_t, kMaxPlayers>{1, 1, 1, 0}));
+
+    const Catalog catalog = Catalog::load(SPLENDOR_GAME_CATALOG);
+    for (const std::uint8_t players : {2, 3, 4}) {
+        for (std::uint64_t game = 0; game < 10; ++game) {
+            TurnEpisode episode(catalog, players, 400, game, game + 1);
+            while (!episode.is_terminal()) {
+                episode.select(derive64(episode.decision_seed(), "pick") % episode.legal_choices().size());
+            }
+            const MatchResult result = match_result(*episode.terminal());
+            const auto places = match_placements(result);
+            for (std::uint8_t seat = 0; seat < players; ++seat) {
+                EXPECT_EQ(places[seat] == 1, contains(result.winners, seat) || result.winners == 0);
+            }
+        }
+    }
 }
 
 TEST(MatchTest, FinishedGameCannotBecomeATimeout) {

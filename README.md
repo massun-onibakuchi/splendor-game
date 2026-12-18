@@ -1,7 +1,8 @@
 # splendor-game
 
 Native Splendor for two to four players and agents of any kind: a C++20 game engine with staged
-decisions, legal-choice surfaces, chance, seat views, replay and match clocks; Python
+decisions, legal-choice surfaces, chance, seat and public views, replay and match clocks; the
+observation and record encodings an arena referee and its remote participants share; Python
 bindings; and a practical-play host for matches of humans and agents.
 
 Contracts live in [docs/specs](docs/specs/spec.md).
@@ -30,7 +31,8 @@ find_package(SplendorGame CONFIG REQUIRED) # SplendorGame_CATALOG names the cata
 target_link_libraries(your_target PRIVATE splendor::game)
 ```
 
-`splendor/episode.hpp` is the recorded game a host drives; `splendor/turn.hpp`,
+`splendor/episode.hpp` is the recorded game a host drives; `splendor/observation.hpp` and
+`splendor/record.hpp` are what crosses a process boundary; `splendor/turn.hpp`,
 `splendor/choice_columns.hpp` and `splendor/detail/*.hpp` are the surfaces and trusted
 fast paths batched producers and searches build on.
 
@@ -43,15 +45,23 @@ published under another tag.
 ## Python
 
 ```python
-from splendor_game import Catalog, Episode, derive64
+from splendor_game import Catalog, Episode, Observation, derive64
 
-episode = Episode(Catalog.standard(), 2, 160, derive64(1, "setup"), derive64(1, "episode"))
+catalog = Catalog.standard()
+episode = Episode(catalog, 2, 160, derive64(1, "setup"), derive64(1, "episode"))
 while not episode.is_terminal():
-    table = episode.choice_table()          # typed columns, one row per legal choice
-    episode.select_index(0)
-print(episode.terminal())
+    observation = episode.observation(episode.current_player())  # what a referee sends
+    episode.select(observation.choices()[0])                    # a key, as submitted
+print(episode.result().placements, episode.record())
+
+# Online, the same objects decode from what the referee sends.
+observation = Observation.from_bytes(catalog, payload)  # or Observation.from_json(catalog, text)
 ```
 
+`choice_table()` and `action_space()` give typed columns per legal choice; observation bytes
+batch into arrays with `numpy.frombuffer(rows, numpy.dtype(OBSERVATION_DTYPE))`.
+`replay_record(catalog, record)` replays a game to any `decided_observation`.
+
 Native extensions `cimport splendor_game.engine` and link the shared library under
-`splendor_game.NATIVE_PREFIX`. `splendor_play` serves a match of humans and agents:
+`splendor_game.NATIVE_PREFIX`. `splendor_play` serves a match of humans and agents locally:
 `make_server(setup, agents, static=..., catalog_path=..., archive=Archive(...), ...)`.

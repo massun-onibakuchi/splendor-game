@@ -94,7 +94,7 @@ def _extension(name: str, source: str, libraries: list[str], core: str) -> Exten
 setup(
     ext_modules=cythonize([
         _extension("splendor_game.engine", "python/splendor_game/engine.pyx",
-                   ["splendor_play", "splendor_game"], "_core/lib"),
+                   ["splendor_game"], "_core/lib"),
         _extension("splendor_play._native", "python/splendor_play/_native.pyx",
                    ["splendor_play", "splendor_game"], "../splendor_game/_core/lib"),
     ], compiler_directives={"language_level": 3}, include_path=[str(ROOT / "python")]),

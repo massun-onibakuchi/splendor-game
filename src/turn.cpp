@@ -1,5 +1,6 @@
 #include "splendor/turn.hpp"
 
+#include "decision_validation.hpp"
 #include "deck_support.hpp"
 #include "purchase_set.hpp"
 #include "take_set.hpp"
@@ -228,29 +229,21 @@ SlotMask cleanup_nobles(const State& state, const Catalog& catalog) {
 
 }  // namespace
 
-ValidationResult validate_decision(
+ValidationResult detail::validate_decision_state(
     const Decision& decision,
     const std::uint32_t max_game_plies,
     const Catalog& catalog) {
     const State& state = decision.state;
-    const auto validated = [&](const ValidationResult& result) {
-        if (!result) return result;
-        // Missing own reserve IDs invalidate the actor's choices.
-        if (state.current_player < state.player_count && !knows_own_reserves(state, state.current_player)) {
-            return invalid("the acting seat's reserve identities are unknown");
-        }
-        return result;
-    };
     switch (decision.phase) {
         case DecisionPhase::Main:
-            return validated(validate_state(state, max_game_plies, catalog));
+            return validate_state(state, max_game_plies, catalog);
         case DecisionPhase::Cleanup: {
-            if (const ValidationResult validation = validated(validate_state(
-                    state, max_game_plies, catalog, true, StateBoundary::Intermediate));
+            if (const ValidationResult validation = validate_state(
+                    state, max_game_plies, catalog, true, StateBoundary::Intermediate);
                 !validation) {
                 return validation;
             }
-            if (const ValidationResult pending = detail::validate_resolved_draws(state, catalog);
+            if (const ValidationResult pending = detail::validate_resolved_refills(state, catalog);
                 !pending) {
                 return pending;
             }
@@ -261,6 +254,18 @@ ValidationResult validate_decision(
         }
     }
     return invalid("unknown decision phase");
+}
+
+ValidationResult validate_decision(
+    const Decision& decision,
+    const std::uint32_t max_game_plies,
+    const Catalog& catalog) {
+    ValidationResult result = detail::validate_decision_state(decision, max_game_plies, catalog);
+    // Missing own reserve IDs, an unresolved blind draw included, invalidate the actor's choices.
+    if (result && !knows_own_reserves(decision.state, decision.state.current_player)) {
+        return invalid("the acting seat's reserve identities are unknown");
+    }
+    return result;
 }
 
 PlayerView observe(const Decision& decision, const std::uint8_t observer) {

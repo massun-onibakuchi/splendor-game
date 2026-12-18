@@ -27,9 +27,6 @@ std::string choices_json(std::span<const TurnChoice> choices, const State& state
 // Pre-return gem takes; empty at CLEANUP.
 std::string token_takes_json(const Decision& decision);
 
-// Arrays contain only seated players.
-std::string result_json(const MatchResult& result);
-
 // Display records indexed by ID.
 std::string catalog_json(const Catalog& catalog);
 

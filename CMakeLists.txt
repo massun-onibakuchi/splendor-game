@@ -31,7 +31,9 @@ add_library(splendor_game
   src/game_episode.cpp
   src/json.cpp
   src/match.cpp
+  src/observation.cpp
   src/primary.cpp
+  src/record.cpp
   src/replay.cpp
   src/seed.cpp
   src/state.cpp
@@ -103,8 +105,10 @@ add_executable(splendor_game_tests
   tests/clock_test.cpp
   tests/main_choice_test.cpp
   tests/match_test.cpp
+  tests/observation_test.cpp
   tests/json_test.cpp
   tests/player_count_test.cpp
+  tests/record_test.cpp
   tests/sha256_test.cpp
   tests/turn_test.cpp)
 # Core tests must link without the host.

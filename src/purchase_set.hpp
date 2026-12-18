@@ -1,5 +1,6 @@
 #pragma once
 
+#include "purchase_key.hpp"
 #include "splendor/detail/payment.hpp"
 #include "splendor/detail/turn.hpp"
 
@@ -42,12 +43,7 @@ namespace splendor::detail {
 
 class PurchaseSet {
 public:
-    static constexpr std::uint64_t kVisibleBuy = std::uint64_t{1} << 63;
-
-    // The card's cost in the key's coloured bytes and its identity in the low bits.
-    static constexpr std::uint64_t catalog_word(const Card& card) noexcept {
-        return key_bytes(card.cost) | (static_cast<std::uint64_t>(card.bonus) << 7) | card.id;
-    }
+    static constexpr auto kVisibleBuy = purchase_key::kVisibleBuy;
 
     // Quotes every target of the acting seat of `state`, whose payment budget is `budget`.
     // Throws when the actor's own reserve carries no identity.
@@ -76,8 +72,8 @@ public:
                 const auto& first = state.market_card_ids[index];
                 const auto& second = state.market_card_ids[index + 1];
                 over |= quoter.pair(
-                    word(catalog, first.value_or(0)) | (index << 10),
-                    word(catalog, second.value_or(0)) | ((index + 1) << 10),
+                    word(catalog, first.value_or(0)) | (index << purchase_key::kPositionShift),
+                    word(catalog, second.value_or(0)) | ((index + 1) << purchase_key::kPositionShift),
                     kVisibleBuy, &minimum_[index]) << index;
             }
             return over;
@@ -92,7 +88,7 @@ public:
             ++reserved;
             if (!reserve->card_id) throw std::logic_error("the actor's reserve carries no identity");
             const auto position = market_index(reserve->tier, static_cast<std::uint8_t>(slot));
-            reserve_words[slot] = word(catalog, *reserve->card_id) | (position << 10);
+            reserve_words[slot] = word(catalog, *reserve->card_id) | (position << purchase_key::kPositionShift);
             live |= 1U << (kMarketSlotCount + slot);
         }
         can_reserve_ = reserved < kReserveSlotsPerPlayer;
@@ -140,14 +136,6 @@ private:
     // An ID fits seven bits; a payment's coloured count, at most the hand's tokens of the
     // colour, stays below the family bit.
     static_assert(kCardCount <= 128 && gem_supply(kMaxPlayers) < 128);
-
-    static constexpr std::uint64_t key_bytes(const std::array<std::uint8_t, kGemColorCount>& counts) noexcept {
-        std::uint64_t bytes = 0;
-        for (std::size_t color = 0; color < counts.size(); ++color) {
-            bytes |= static_cast<std::uint64_t>(counts[color]) << (56 - 8 * color);
-        }
-        return bytes;
-    }
 
     static std::uint64_t word(const Catalog& catalog, const std::uint16_t id) {
         if (id >= kCardCount) [[unlikely]] Catalog::throw_unknown_card();
@@ -245,11 +233,13 @@ private:
         for (unsigned slots = mask >> kMarketSlotCount; slots; slots &= slots - 1) {
             const auto slot = std::countr_zero(slots);
             const auto pos = market_index(actor.reserves[slot]->tier, slot);
-            minimum_[n++] = discounted_word(catalog.purchase_words_[ids[kMarketSlotCount + slot]], bonuses) | (pos << 10);
+            minimum_[n++] = discounted_word(catalog.purchase_words_[ids[kMarketSlotCount + slot]], bonuses)
+                | (pos << purchase_key::kPositionShift);
         }
         for (unsigned slots = mask & ((1U << kMarketSlotCount) - 1); slots; slots &= slots - 1) {
             const auto i = std::countr_zero(slots);
-            minimum_[n++] = discounted_word(catalog.purchase_words_[ids[i]], bonuses) | kVisibleBuy | (i << 10);
+            minimum_[n++] = discounted_word(catalog.purchase_words_[ids[i]], bonuses)
+                | kVisibleBuy | (i << purchase_key::kPositionShift);
         }
         keys_ = std::span<std::uint64_t>(minimum_.data(), n);
     }
@@ -270,7 +260,7 @@ private:
         for (unsigned i = 0; i < kMarketSlotCount; i += 4) {
             const auto price = [&](unsigned lane) {
                 const auto& card = state.market_card_ids[lane];
-                return word(catalog, Full ? *card : card.value_or(0)) | (lane << 10);
+                return word(catalog, Full ? *card : card.value_or(0)) | (lane << purchase_key::kPositionShift);
             };
             const auto cost = _mm256_set_epi64x(price(i + 3), price(i + 2), price(i + 1), price(i));
             const auto deficit = _mm256_subs_epu8(cost, held);

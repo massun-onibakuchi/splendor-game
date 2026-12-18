@@ -7,11 +7,10 @@ host's (`splendor::play::log_summary`, `archive_records`).
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
-from splendor_play._native import archive_records, log_summary
+from splendor_play._native import ArchiveListing
 
 _GAME_ID = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -40,18 +39,13 @@ class Archive:
     def listing(self) -> str:
         """Every archived game, newest first, and each agent's ordinary record against
         humans, as JSON text."""
-        entries = []
-        summaries = []
+        listing = ArchiveListing(self._log_contract)
         for path in sorted(self.root.glob("*.json"), reverse=True):
             try:
-                summary = log_summary(path.read_text(encoding="utf-8"), self._log_contract)
+                listing.add(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as error:
-                entries.append(json.dumps({"game_id": path.stem, "unreadable": str(error)}))
-                continue
-            entries.append(summary)
-            summaries.append(summary)
-        records = archive_records("[" + ",".join(summaries) + "]")
-        return '{"games":[' + ",".join(entries) + '],"records":' + records + "}"
+                listing.unreadable(path.stem, str(error))
+        return listing.finish()
 
     def _path(self, game_id: str) -> Path:
         if not isinstance(game_id, str) or not _GAME_ID.fullmatch(game_id):

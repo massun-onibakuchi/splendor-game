@@ -24,6 +24,7 @@ configure_file(cmake/config.hpp.in "${SPLENDOR_GAME_GENERATED}/splendor/config.h
 include(GNUInstallDirs)
 
 add_library(splendor_game
+  src/action_space.cpp
   src/action_tree.cpp
   src/catalog.cpp
   src/choice_columns.cpp
@@ -108,18 +109,21 @@ add_executable(splendor_game_tests
   tests/catalog_seed_state_test.cpp
   tests/clock_test.cpp
   tests/main_choice_test.cpp
-  tests/match_host_test.cpp
   tests/match_test.cpp
   tests/json_test.cpp
   tests/player_count_test.cpp
   tests/sha256_test.cpp
   tests/turn_test.cpp)
-target_link_libraries(splendor_game_tests PRIVATE splendor::play GTest::gtest_main)
-target_compile_definitions(splendor_game_tests PRIVATE
-  SPLENDOR_GAME_CATALOG="${SPLENDOR_GAME_CATALOG}")
-target_compile_options(splendor_game_tests PRIVATE -Wall -Wextra -Wpedantic)
+# A game test must link without a host. Only play consumers link both layers.
+add_executable(splendor_play_tests tests/match_host_test.cpp)
+target_link_libraries(splendor_game_tests PRIVATE splendor::game GTest::gtest_main)
+target_link_libraries(splendor_play_tests PRIVATE splendor::play GTest::gtest_main)
 include(GoogleTest)
-gtest_discover_tests(splendor_game_tests)
+foreach(target splendor_game_tests splendor_play_tests)
+  target_compile_definitions(${target} PRIVATE SPLENDOR_GAME_CATALOG="${SPLENDOR_GAME_CATALOG}")
+  target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  gtest_discover_tests(${target})
+endforeach()
 
 add_executable(splendor_game_benchmark benchmarks/playout_benchmark.cpp)
 target_link_libraries(splendor_game_benchmark PRIVATE splendor::game)

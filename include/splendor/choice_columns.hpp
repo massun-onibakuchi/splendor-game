@@ -1,7 +1,6 @@
 #pragma once
 
 #include "splendor/action_tree.hpp"
-#include "splendor/turn.hpp"
 
 #include <cstddef>
 #include <cstdint>

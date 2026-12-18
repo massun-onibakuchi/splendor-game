@@ -1,6 +1,6 @@
 #pragma once
 
-#include "splendor/turn.hpp"
+#include "splendor/choice.hpp"
 
 #include <cstddef>
 #include <cstdint>

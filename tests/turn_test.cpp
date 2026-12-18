@@ -1,5 +1,6 @@
 #include "splendor/turn.hpp"
 
+#include "splendor/action_space.hpp"
 #include "splendor/action_tree.hpp"
 #include "splendor/detail/episode.hpp"
 #include "splendor/detail/turn.hpp"
@@ -253,6 +254,30 @@ TEST(StagedTurn, OnlyTheActorMayExceedTheHoldLimitMidTurn) {
     EXPECT_EQ(result.message, "player exceeds the token limit");
 }
 
+TEST(StagedTurn, SuppliedCleanupsCountAndOrderMultiTokenReturns) {
+    const Catalog catalog = load_catalog();
+    Decision decision{ten_token_reserve_state(catalog), DecisionPhase::Cleanup};
+    auto& state = decision.state;
+    for (int extra = 1; extra <= 3; ++extra) {
+        ++state.players[state.current_player].tokens[kGoldIndex];
+        --state.bank_tokens[kGoldIndex];
+        const auto choices = choices_of(decision, catalog);
+        const auto support = splendor::detail::cleanup_support(state, catalog);
+        EXPECT_EQ(choices.size(), support.count);
+        // Every colour can return two; only gold can return three.
+        EXPECT_EQ(choices.size(), extra == 1 ? 6U : extra == 2 ? 21U : 51U);
+        splendor::ActionSpace space;
+        splendor::write_action_space(choices, space);
+        ASSERT_EQ(space.kind.size(), choices.size());
+        for (std::size_t i = 0; i < choices.size(); ++i) {
+            if (i) EXPECT_LT(splendor::choice_key(choices[i - 1]), splendor::choice_key(choices[i]));
+            EXPECT_EQ(space.kind[i], splendor::ActionKind::Return);
+            EXPECT_EQ(space.parent[i], splendor::kNoAction);
+            EXPECT_EQ(space.choice[i], i);
+        }
+    }
+}
+
 // Takes are their gain/give normal form: on every hand and bank pattern token conservation
 // allows at two players (each gem pile empty, one to three, or four or more), the take
 // choices are exactly the net deltas of an official take followed by any complete return,
@@ -368,6 +393,58 @@ TEST(StagedTurn, ActionTreeGroupsGainsAndPurchasesByIntent) {
         state.bank_tokens[color] -= taken;
     }
     const std::vector<TurnChoice> mains = choices_of(main_decision(state), catalog);
+    // A policy selects one gain or target, then only its legal gives. Each
+    // completed path must reconstruct exactly the original leaf, in particular
+    // for non-contiguous payments and gains with several different returns.
+    using splendor::ActionKind;
+    using splendor::kNoAction;
+    splendor::ActionSpace space;
+    splendor::write_action_space(mains, space);
+    std::set<std::uint16_t> leaves;
+    std::set<std::uint16_t> parents;
+    std::set<std::uint16_t> prefixes;
+    const auto tokens = [&](std::size_t row, std::size_t color) {
+        return space.tokens.at(row * splendor::kTokenColorCount + color);
+    };
+    for (std::size_t row = 0; row < space.kind.size(); ++row) {
+        const auto index = space.choice[row];
+        if (index == kNoAction) {
+            EXPECT_EQ(space.parent[row], kNoAction);
+            prefixes.insert(row);
+            continue;
+        }
+        ASSERT_LT(index, mains.size());
+        EXPECT_TRUE(leaves.insert(index).second);
+        const auto parent = space.parent[row];
+        if (parent != kNoAction) {
+            ASSERT_LT(parent, row);
+            parents.insert(parent);
+        }
+        const auto root = parent == kNoAction ? row : parent;
+        const auto choice = mains[index];
+        EXPECT_EQ(space.card[root], choice.target_card_id().value_or(splendor::kNoChoiceCard));
+        EXPECT_EQ(space.tier[root], choice.source_tier().value_or(splendor::kNoChoiceField));
+        if (choice.family() == PrimaryFamily::Take) {
+            EXPECT_EQ(space.kind[root], ActionKind::TakeCoin);
+            if (row != root) EXPECT_EQ(space.kind[row], ActionKind::Return);
+            for (std::size_t c = 0; c < splendor::kTokenColorCount; ++c) {
+                EXPECT_EQ(tokens(root, c), std::max<int>(0, choice.token_delta(c)));
+                EXPECT_EQ(row == root ? 0 : tokens(row, c), std::max<int>(0, -choice.token_delta(c)));
+            }
+        } else if (choice.family() == PrimaryFamily::BuyVisible || choice.family() == PrimaryFamily::BuyReserved) {
+            EXPECT_EQ(space.kind[root], ActionKind::Buy);
+            EXPECT_EQ(space.kind[row], ActionKind::Pay);
+            for (std::size_t c = 0; c < splendor::kTokenColorCount; ++c) {
+                EXPECT_EQ(tokens(row, c), choice.payment(c));
+            }
+        } else {
+            EXPECT_EQ(root, row);
+            EXPECT_EQ(space.kind[row], ActionKind::Reserve);
+            EXPECT_EQ(tokens(row, kGoldIndex), choice.token_delta(kGoldIndex));
+        }
+    }
+    EXPECT_EQ(leaves.size(), mains.size());
+    EXPECT_EQ(parents, prefixes);
     const std::vector<ActionNode> nodes = splendor::action_tree(mains);
     ASSERT_EQ(nodes.size(), mains.size());
     std::map<std::uint16_t, ActionFamily> family_of;
@@ -420,6 +497,7 @@ TEST(StagedTurn, ActionTreeGroupsGainsAndPurchasesByIntent) {
     }
     ASSERT_GE(multi_return_gains, 1U) << "fixture offers no gain with several returns";
     ASSERT_GE(multi_payment_cards, 1U) << "fixture offers no multi-payment purchase";
+    EXPECT_EQ(std::count(space.parent.begin(), space.parent.end(), kNoAction), next);
 
     // A joint cleanup (returns × nobles): one family, every choice its own intent.
     State overflow = noble_ready_root(catalog, 2);
@@ -435,6 +513,26 @@ TEST(StagedTurn, ActionTreeGroupsGainsAndPurchasesByIntent) {
         outcome, outcome.outcome_card_ids.front(), kMaxGamePlies, catalog);
     const std::vector<TurnChoice> cleanups = choices_of(step.decision, catalog);
     ASSERT_GT(cleanups.size(), 1U);
+    splendor::write_action_space(cleanups, space);
+    std::map<std::uint16_t, std::set<std::uint8_t>> claims;
+    for (std::size_t row = 0; row < space.kind.size(); ++row) {
+        const auto parent = space.parent[row];
+        if (parent == kNoAction) {
+            EXPECT_EQ(space.kind[row], ActionKind::Return);
+            EXPECT_EQ(space.choice[row], kNoAction);
+            continue;
+        }
+        ASSERT_LT(parent, row);
+        EXPECT_EQ(space.kind[row], ActionKind::TakeNoble);
+        const TurnChoice choice = cleanups.at(space.choice[row]);
+        EXPECT_EQ(space.noble_slot[row], choice.noble_slot());
+        EXPECT_TRUE(claims[parent].insert(space.noble_slot[row]).second);
+        for (std::size_t c = 0; c < splendor::kTokenColorCount; ++c) {
+            EXPECT_EQ(tokens(parent, c), choice.returned(c));
+        }
+    }
+    EXPECT_EQ(claims.size(), splendor::kTokenColorCount);
+    for (const auto& [parent, slots] : claims) EXPECT_EQ(slots.size(), 2U);
     const std::vector<ActionNode> cleanup_nodes = splendor::action_tree(cleanups);
     for (std::size_t index = 0; index < cleanups.size(); ++index) {
         EXPECT_EQ(cleanup_nodes[index], (ActionNode{ActionFamily::Cleanup,
@@ -574,6 +672,10 @@ TEST(StagedTurn, ForcedMainIsFollowedByADiscretionaryCleanup) {
     const std::vector<TurnChoice> mains = choices_of(main_decision(state), catalog);
     ASSERT_EQ(mains.size(), 1U);
     EXPECT_EQ(mains.front().family(), PrimaryFamily::PassForced);
+    splendor::ActionSpace space;
+    splendor::write_action_space(mains, space);
+    ASSERT_EQ(space.kind.size(), 1U);
+    EXPECT_EQ(space.kind.front(), splendor::ActionKind::Pass);
 
     Decision decision = main_decision(state);
     std::vector<TurnChoice> choices;
@@ -581,6 +683,13 @@ TEST(StagedTurn, ForcedMainIsFollowedByADiscretionaryCleanup) {
     EXPECT_FALSE(splendor::detail::play_forced(decision, choices, seeds, kMaxGamePlies, catalog));
     EXPECT_EQ(decision.phase, DecisionPhase::Cleanup);
     EXPECT_EQ(choices.size(), 2U);
+    splendor::write_action_space(choices, space);
+    ASSERT_EQ(space.kind.size(), choices.size());
+    for (std::size_t row = 0; row < choices.size(); ++row) {
+        EXPECT_EQ(space.kind[row], splendor::ActionKind::TakeNoble);
+        EXPECT_EQ(space.parent[row], splendor::kNoAction);
+        EXPECT_EQ(space.noble_slot[row], choices.at(space.choice[row]).noble_slot());
+    }
     EXPECT_GT(expect_complete_turns(state, catalog), 0U);
 }
 

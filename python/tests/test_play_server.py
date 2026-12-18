@@ -174,6 +174,31 @@ def test_the_archive_counts_agents_against_humans(board_url, paused_log) -> None
     assert _post(board_url + "api/restore", {"game_id": paused_log["game_id"]})[0] == 200
 
 
+def test_archive_save_failure_keeps_the_pending_decision(human_match):
+    match, archive = human_match
+    archive.root.write_text("not a directory")
+    with pytest.raises(OSError):
+        match.start()
+    archive.root.unlink()
+    state = json.loads(match.state(0, None))
+    assert state["status"] == "running"
+    saved = json.loads(archive.load(match.game_id))
+    assert saved["steps"] == state["log"]
+    assert saved["game_id"] == match.game_id
+
+
+def test_unreadable_game_does_not_break_archive_records(tmp_path, paused_log):
+    from splendor_play import Archive, MATCH_LOG_SCHEMA
+
+    archive = Archive(tmp_path, log_contract=MATCH_LOG_SCHEMA)
+    archive.save("valid", json.dumps(paused_log))
+    archive.save("bad", json.dumps({**paused_log, "result": {"reason": "timeout", "winners": "bad"}}))
+    listing = json.loads(archive.listing())
+    assert listing["games"][0]["game_id"] == paused_log["game_id"]
+    assert "unreadable" in listing["games"][1]
+    assert listing["records"][0]["unfinished"] == 1
+
+
 def _status(url: str, headers: dict[str, str] | None = None) -> int:
     request = urllib.request.Request(url, headers=headers or {})
     try:
@@ -190,6 +215,19 @@ def test_the_board_is_served_from_its_own_directory_only(board_url, board_static
     assert _status(board_url + "app.js") == 200
     for path in ("nested/hidden.js", "../index.html", "%2e%2e/pyproject.toml", "missing.js"):
         assert _status(board_url + path) == 404
+
+
+def test_an_allowlisted_asset_cannot_be_redirected_outside_the_board(board_url, board_static, tmp_path):
+    outside = tmp_path / "private.js"
+    outside.write_text("private")
+    path = board_static / "replaceable.js"
+    path.unlink()
+    path.symlink_to(outside)
+    try:
+        assert _status(board_url + path.name) == 404
+    finally:
+        path.unlink()
+        path.write_text("export {};")
 
 
 def test_a_foreign_host_or_origin_cannot_drive_the_match(board_url) -> None:

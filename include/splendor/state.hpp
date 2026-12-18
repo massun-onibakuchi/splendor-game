@@ -248,6 +248,11 @@ struct TierCounts {
 };
 TierCounts tier_counts(const State& state, const Catalog& catalog);
 
+namespace detail {
+// No market gap with a nonempty deck, and no unresolved blind draw for the actor.
+ValidationResult validate_resolved_draws(const State& state, const Catalog& catalog);
+}  // namespace detail
+
 // Whether every reserve of `seat` carries its identity.
 bool knows_own_reserves(const State& state, std::uint8_t seat) noexcept;
 

@@ -31,6 +31,11 @@ void for_each_unknown_reserve(const State& state, Visit visit) {
     }
 }
 
+bool market_gap(const State& state, const std::size_t tier_index) {
+    const auto first = state.market_card_ids.begin() + tier_index * kMarketSlotsPerTier;
+    return std::any_of(first, first + kMarketSlotsPerTier, [](const auto card) { return !card; });
+}
+
 }  // namespace
 
 std::size_t token_count(const PlayerState& player) noexcept {
@@ -74,11 +79,7 @@ bool detail::tier_deck_nonempty(const State& state, const Catalog& catalog, cons
     const CardSet unknown = state.unknown_card_ids & catalog.card_ids_for_tier(tier);
     if (unknown.empty()) return false;
     std::size_t hidden = 0;
-    for (const PlayerState& player : seated(state)) {
-        for (const auto& reserve : player.reserves) {
-            if (reserve && !reserve->card_id && reserve->tier == tier) ++hidden;
-        }
-    }
+    for_each_unknown_reserve(state, [&](const std::size_t t) { hidden += t + 1 == tier; });
     return hidden == 0 || unknown.size() > hidden;
 }
 
@@ -195,7 +196,8 @@ ValidationResult validate_state(
     std::array<std::size_t, kTierCount> concealed_counts{};
     for (std::size_t seat = 0; seat < seats; ++seat) {
         const PlayerState& player = state.players[seat];
-        if (token_count(player) > (intermediate && seat == state.current_player ? 13U : 10U)) {
+        const bool acting = intermediate && seat == state.current_player;
+        if (token_count(player) > (acting ? kHoldLimit + kMaxTake : kHoldLimit)) {
             return invalid("player exceeds the token limit");
         }
         if (sum_array(player.bonuses) != player.purchased_cards) {
@@ -257,15 +259,23 @@ ValidationResult validate_state(
         for (const PlayerState& player : seated(state)) total += player.tokens[color];
         if (total != supply) return invalid("token conservation failed");
     }
-    for (std::size_t tier = 0; tier < kTierCount; ++tier) {
-        const bool market_gap = std::any_of(
-            state.market_card_ids.begin() + tier * kMarketSlotsPerTier,
-            state.market_card_ids.begin() + (tier + 1) * kMarketSlotsPerTier,
-            [](const auto& value) { return !value.has_value(); });
-        const std::size_t deck = unknown_counts[tier] - concealed_counts[tier];
-        if (market_gap && deck != 0 && !intermediate) {
+    for (std::size_t tier = 0; !intermediate && tier < kTierCount; ++tier) {
+        if (unknown_counts[tier] != concealed_counts[tier] && market_gap(state, tier)) {
             return invalid("market has an empty slot while its deck is nonempty");
         }
+    }
+    return ValidationResult{true, {}};
+}
+
+ValidationResult detail::validate_resolved_draws(const State& state, const Catalog& catalog) {
+    const TierCounts counts = tier_counts(state, catalog);
+    for (std::size_t tier = 0; tier < kTierCount; ++tier) {
+        if (counts.deck[tier] && market_gap(state, tier)) {
+            return invalid("a market slot is vacant with no pending draw");
+        }
+    }
+    if (!knows_own_reserves(state, state.current_player)) {
+        return invalid("the actor's blind reservation awaits its draw");
     }
     return ValidationResult{true, {}};
 }
@@ -294,6 +304,7 @@ State initial_state(
         const auto& cards = catalog.card_ids_for_tier(tier);
         std::size_t count = 0;
         for (const std::uint16_t id : cards) ids[count++] = id;
+        if (count < kMarketSlotsPerTier) throw std::invalid_argument("too few cards to deal a tier");
         for (std::size_t index = count - 1; index > 0; --index) {
             const std::size_t other = random_counter(setup_seed, counter++) % (index + 1);
             std::swap(ids[index], ids[other]);

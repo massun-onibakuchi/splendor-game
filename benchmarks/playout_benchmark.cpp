@@ -112,7 +112,13 @@ int main(const int argc, char** argv) {
     const auto players =
         static_cast<std::uint8_t>(argc > 3 ? std::strtoul(argv[3], nullptr, 10) : 2);
     const Catalog catalog = Catalog::load(SPLENDOR_GAME_CATALOG);
-    report("staged", games, staged(catalog, players, games, seed));
-    report("recorded", games, recorded(catalog, players, games, seed));
+    const Totals plain = staged(catalog, players, games, seed);
+    const Totals traced = recorded(catalog, players, games, seed);
+    report("staged", games, plain);
+    report("recorded", games, traced);
+    if (plain.decisions != traced.decisions || plain.checksum != traced.checksum) {
+        std::fprintf(stderr, "recording changed the seeded playouts\n");
+        return 1;
+    }
     return 0;
 }

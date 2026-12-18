@@ -104,6 +104,9 @@ TEST(MatchHost, HumanAndAgentAlternateThroughJobsAndKeys) {
     EXPECT_TRUE(state(match, 1, 10).at("choices").as_array("choices").empty());
     const std::string key = view.at("choices").as_array("choices")[0].at("key").as_string("key");
     EXPECT_THROW(match.play(key, 5, 20), std::invalid_argument);  // stale revision
+    EXPECT_THROW(match.play("not a legal key", 0, 20), std::invalid_argument);
+    EXPECT_TRUE(match.clock().running());
+    EXPECT_EQ(match.episode().decided(), 0U);
     match.play(key, 0, 20);
     const std::optional<Job> job = match.job();
     ASSERT_TRUE(job);
@@ -140,6 +143,27 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     const std::unique_ptr<Match> restored = Match::restore(catalog(), host(20), log, now);
     EXPECT_EQ(restored->status(), MatchStatus::Finished);
     EXPECT_EQ(Json::parse(restored->archive_log(now)).at("steps"), log.at("steps"));
+    // Rendering a perspective for the first time after replay must not show
+    // later acquisitions in an earlier snapshot.
+    const Json reviewed = state(*restored, 1, now);
+    bool bought = false;
+    for (const Json& frame : reviewed.at("history").as_array("history")) {
+        const auto& players = frame.at("board").at("players").as_array("players");
+        for (std::size_t seat = 0; seat < players.size(); ++seat) {
+            const auto& cards = frame.at("purchases").as_array("purchases")[seat].as_array("cards");
+            const auto& nobles = frame.at("nobles").as_array("nobles")[seat].as_array("ids");
+            EXPECT_EQ(cards.size(), players[seat].at("purchased_cards").as_uint("count"));
+            EXPECT_EQ(nobles.size(), players[seat].at("noble_count").as_uint("count"));
+            bought |= !cards.empty();
+        }
+    }
+    EXPECT_TRUE(bought);
+    EXPECT_TRUE(restored->take_unsaved());
+    restored->analyze(0);
+    ASSERT_TRUE(restored->job());
+    restored->finish(restored->job()->id, now);
+    EXPECT_FALSE(restored->take_unsaved());
+    EXPECT_THROW(restored->export_text(2, now), std::invalid_argument);
     EXPECT_THROW(Match::restore(catalog(), host(30), log, now), std::invalid_argument);
     MatchHost other = host(20);
     other.actors.erase(other.actors.begin() + 1);  // B
@@ -213,6 +237,24 @@ TEST(MatchHost, ATimeoutRestoresOnlyFromAnExpiredClock) {
     EXPECT_EQ(Match::restore(catalog(), host(), log, 5000)->status(), MatchStatus::Finished);
     log.set("pending_elapsed_ms", Json(std::uint64_t{10}));
     EXPECT_THROW(static_cast<void>(Match::restore(catalog(), host(), log, 5000)), std::invalid_argument);
+}
+
+TEST(MatchHost, StaleCompletionsCannotExpireTheNextJob) {
+    Match match(catalog(), host(), settings({agent("A"), agent("B")}, R"({"kind":"bank","seconds":1})"),
+                1'700'000'000'000ULL);
+    match.start(0);
+    const auto previous = match.job()->id;
+    play_agent_first(match, 1);
+    const auto current = match.job();
+    ASSERT_TRUE(current);
+    match.fail(previous, "old failure", 5000);
+    match.finish(previous, 5000);
+    match.play_agent(previous, 0, "{}", 5000);
+    EXPECT_EQ(match.job(), current);
+    EXPECT_EQ(match.status(), MatchStatus::Running);
+    match.play_agent(current->id, 0, "{}", 5000);
+    EXPECT_EQ(match.status(), MatchStatus::Finished);
+    EXPECT_EQ(match.episode().decided(), 1U);
 }
 
 // A malformed agent report leaves its move due, so the host can report the failure.

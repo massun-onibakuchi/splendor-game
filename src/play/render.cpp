@@ -38,9 +38,6 @@ std::span<const T> head(const std::array<T, N>& values, const std::size_t count)
     return {values.data(), count};
 }
 
-constexpr std::array<std::string_view, kTokenColorCount> kColorNames{
-    "white", "blue", "green", "red", "black", "gold"};
-
 std::vector<std::uint8_t> seats_of(const SeatMask mask, const std::uint8_t player_count) {
     std::vector<std::uint8_t> seats;
     for (std::uint8_t seat = 0; seat < player_count; ++seat) {
@@ -81,11 +78,7 @@ std::string board_json(
         + ",\"market_card_ids\":" + json(state.market_card_ids)
         + ",\"noble_ids\":" + json(head(state.noble_ids, visible_noble_count(state.player_count)));
     const TierCounts tiers = tier_counts(state, catalog);
-    std::array<std::uint8_t, kTierCount> counts{};
-    for (std::size_t tier = 0; tier < kTierCount; ++tier) {
-        counts[tier] = static_cast<std::uint8_t>(tiers.deck[tier]);
-    }
-    out += ",\"deck_counts\":" + json(counts) + ",\"players\":[";
+    out += ",\"deck_counts\":" + json(tiers.deck) + ",\"players\":[";
     for (std::size_t seat = 0; seat < state.player_count; ++seat) {
         if (seat) out += ',';
         const PlayerState& player = state.players[seat];

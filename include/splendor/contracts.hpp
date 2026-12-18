@@ -2,6 +2,7 @@
 
 #include "splendor/config.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -44,6 +45,22 @@ inline constexpr std::size_t kTierCount = 3;
 inline constexpr std::size_t kMarketSlotsPerTier = 4;
 inline constexpr std::size_t kMarketSlotCount = kTierCount * kMarketSlotsPerTier;
 inline constexpr std::size_t kReserveSlotsPerPlayer = 3;
+inline constexpr int kHoldLimit = 10;
+inline constexpr int kMaxTake = 3;
+inline constexpr int kDoubleThreshold = 4;
+
+enum class Color : std::uint8_t { White, Blue, Green, Red, Black, Gold };
+inline constexpr std::array<std::string_view, kTokenColorCount> kColorNames{
+    "white", "blue", "green", "red", "black", "gold"};
+static_assert(static_cast<std::size_t>(Color::Gold) == kGemColorCount);
+
+namespace detail {
+// The tier-major index (0-11) of market slot `slot` of `tier` (1-3).
+constexpr std::size_t market_index(const std::uint8_t tier, const std::uint8_t slot) noexcept {
+    return (static_cast<std::size_t>(tier) - 1) * kMarketSlotsPerTier + slot;
+}
+
+}  // namespace detail
 
 // Tokens of each gem colour in play: four with two seats, five with three, seven with four.
 constexpr std::uint8_t gem_supply(const std::uint8_t player_count) noexcept {
@@ -55,7 +72,7 @@ inline constexpr std::uint8_t kGoldSupply = 5;
 constexpr std::size_t visible_noble_count(const std::uint8_t player_count) noexcept {
     return static_cast<std::size_t>(player_count) + 1;
 }
-inline constexpr std::size_t kMaxVisibleNobles = kMaxPlayers + 1;
+inline constexpr std::size_t kMaxVisibleNobles = visible_noble_count(kMaxPlayers);
 
 inline constexpr std::size_t kCardCount = 90;
 inline constexpr std::size_t kNobleCount = 10;

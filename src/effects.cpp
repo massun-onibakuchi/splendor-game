@@ -67,6 +67,23 @@ std::optional<std::uint8_t> first_empty_reserve(const PlayerState& player) {
     return std::nullopt;
 }
 
+
+namespace {
+
+std::optional<OwedDraw> vacate_market(State& state, const Catalog& catalog, const TurnChoice choice) {
+    const auto tier = *choice.source_tier();
+    const auto slot = *choice.source_slot();
+    auto& card = state.market_card_ids[market_index(tier, slot)];
+    if (card != *choice.target_card_id()) {
+        throw std::logic_error(choice.family() == PrimaryFamily::BuyVisible
+            ? "visible buy target changed" : "reserve target changed");
+    }
+    card.reset();
+    if (!tier_deck_nonempty(state, catalog, tier)) return std::nullopt;
+    return OwedDraw{DrawKind::Refill, tier, slot, state.current_player};
+}
+
+}  // namespace
 std::optional<OwedDraw> apply_primary_effect(
     State& state,
     const Catalog& catalog,
@@ -88,29 +105,7 @@ std::optional<OwedDraw> apply_primary_effect(
             break;
         case PrimaryFamily::PassForced:
             break;
-        case PrimaryFamily::ReserveVisible: {
-            constexpr std::size_t kGold = static_cast<std::size_t>(Color::Gold);
-            if (const std::int8_t gold = choice.token_delta(kGold); gold > 0) {
-                if (state.bank_tokens[kGold] == 0) throw std::logic_error("token delta overdrew the bank");
-                --state.bank_tokens[kGold];
-                ++player.tokens[kGold];
-            }
-            const std::uint8_t tier = *choice.source_tier();
-            const std::uint8_t slot = *choice.source_slot();
-            const std::uint16_t card_id = *choice.target_card_id();
-            const std::size_t index = market_index(tier, slot);
-            if (state.market_card_ids[index] != card_id) {
-                throw std::logic_error("reserve target changed");
-            }
-            const auto destination = first_empty_reserve(player);
-            if (!destination) throw std::logic_error("reserve capacity exhausted");
-            player.reserves[*destination] = Reserve{tier, OptionalCardId(card_id), false};
-            state.market_card_ids[index].reset();
-            if (tier_deck_nonempty(state, catalog, tier)) {
-                owed = OwedDraw{DrawKind::Refill, tier, slot, seat};
-            }
-            break;
-        }
+        case PrimaryFamily::ReserveVisible:
         case PrimaryFamily::ReserveBlind: {
             constexpr std::size_t kGold = static_cast<std::size_t>(Color::Gold);
             if (const std::int8_t gold = choice.token_delta(kGold); gold > 0) {
@@ -119,13 +114,18 @@ std::optional<OwedDraw> apply_primary_effect(
                 ++player.tokens[kGold];
             }
             const std::uint8_t tier = *choice.source_tier();
-            if (!tier_deck_nonempty(state, catalog, tier)) {
-                throw std::logic_error("blind reserve of an empty deck");
-            }
             const auto destination = first_empty_reserve(player);
             if (!destination) throw std::logic_error("reserve capacity exhausted");
-            player.reserves[*destination] = Reserve{tier, OptionalCardId{}, true};
-            owed = OwedDraw{DrawKind::BlindReserve, tier, *destination, seat};
+            const bool blind = family == PrimaryFamily::ReserveBlind;
+            if (blind) {
+                if (!tier_deck_nonempty(state, catalog, tier)) {
+                    throw std::logic_error("blind reserve of an empty deck");
+                }
+                owed = OwedDraw{DrawKind::BlindReserve, tier, *destination, seat};
+            } else {
+                owed = vacate_market(state, catalog, choice);
+            }
+            player.reserves[*destination] = Reserve{tier, choice.target_card_id(), blind};
             break;
         }
         case PrimaryFamily::BuyVisible:
@@ -133,16 +133,7 @@ std::optional<OwedDraw> apply_primary_effect(
             apply_payment(state, seat, choice.payment());
             const std::uint16_t card_id = *choice.target_card_id();
             if (family == PrimaryFamily::BuyVisible) {
-                const std::uint8_t tier = *choice.source_tier();
-                const std::uint8_t slot = *choice.source_slot();
-                const std::size_t index = market_index(tier, slot);
-                if (state.market_card_ids[index] != card_id) {
-                    throw std::logic_error("visible buy target changed");
-                }
-                state.market_card_ids[index].reset();
-                if (tier_deck_nonempty(state, catalog, tier)) {
-                    owed = OwedDraw{DrawKind::Refill, tier, slot, seat};
-                }
+                owed = vacate_market(state, catalog, choice);
             } else {
                 const std::uint8_t slot = *choice.reserve_slot();
                 if (choice.reserve_owner() != seat

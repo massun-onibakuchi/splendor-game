@@ -9,6 +9,7 @@ import json
 import pytest
 
 from splendor_game import (
+    ACTION_KINDS, NO_ACTION, STANDARD_CATALOG,
     ACTION_FAMILIES, NO_CARD, NO_FIELD, PHASES, PRIMARY_FAMILIES, Catalog, Episode, derive64,
 )
 
@@ -73,6 +74,8 @@ def test_index_selection_plays_the_key_selected_game() -> None:
     assert by_index.choices() == ()
     with pytest.raises(ValueError, match="finished episode"):
         by_index.choice_table()
+    with pytest.raises(ValueError, match="finished episode"):
+        by_index.action_space()
 
 
 def test_an_episode_keeps_its_catalog_alive() -> None:
@@ -80,3 +83,44 @@ def test_an_episode_keeps_its_catalog_alive() -> None:
     gc.collect()
     episode.select_index(0)
     assert episode.catalog.payload_sha256 == Catalog.standard().payload_sha256
+
+
+@pytest.mark.parametrize("players", [2, 3, 4])
+def test_factor_paths_select_the_same_decisions_as_keys(players):
+    catalog = Catalog.standard()
+    factored = Episode(catalog, players, 80, 17, 29)
+    keyed = Episode(catalog, players, 80, 17, 29)
+    while not factored.is_terminal():
+        space = factored.action_space()
+        keys = keyed.choices()
+        assert sorted(x for x in space["choice"] if x != NO_ACTION) == list(range(len(keys)))
+        rows = [i for i, p in enumerate(space["parent"]) if p == NO_ACTION]
+        seed = factored.decision_seed()
+        row = rows[seed % len(rows)]
+        kind = ACTION_KINDS[space["kind"][row]]
+        if kind == "reserve" and space["card"][row] == NO_CARD:
+            assert 1 <= space["tier"][row] <= 3
+            assert keys[space["choice"][row]].startswith("main|reserve_blind|")
+        if space["choice"][row] == NO_ACTION:
+            children = [i for i, p in enumerate(space["parent"]) if p == row]
+            row = children[seed % len(children)]
+            assert ACTION_KINDS[space["kind"][row]] == {
+                "buy": "pay", "take_coin": "return", "return": "take_noble",
+            }[kind]
+        index = space["choice"][row]
+        factored.select_index(index)
+        keyed.select(keys[index])
+        assert factored.observe(0) == keyed.observe(0)
+    assert factored.terminal() == keyed.terminal()
+
+
+def test_catalog_identity_ignores_object_order_but_setup_requires_a_full_market(tmp_path):
+    payload = json.loads(STANDARD_CATALOG.read_text())
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(dict(reversed(payload.items()))))
+    assert Catalog(path).payload_sha256 == Catalog.standard().payload_sha256
+    for card in payload["cards"]:
+        card[1] = 1
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="too few cards"):
+        Episode(Catalog(path), 2, 100, 1, 2)

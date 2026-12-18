@@ -9,15 +9,10 @@
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
-#include <cstring>
 #include <stdexcept>
-#include <string_view>
 
 namespace splendor {
 namespace {
-
-using detail::TokenCounts;
 
 constexpr std::size_t kGoldIndex = static_cast<std::size_t>(Color::Gold);
 
@@ -27,44 +22,6 @@ ValidationResult invalid(std::string message) {
 
 void require_valid(const ValidationResult& validation, const char* what) {
     if (!validation) throw std::logic_error(std::string(what) + ": " + validation.message);
-}
-
-constexpr std::string_view kMainKeyPrefix = "main|";
-
-// Reused by CLEANUP choice enumeration. Returns and nobles are each
-// enumerated in key order, so their Cartesian product needs no sorting.
-struct CleanupScratch {
-    std::vector<TokenCounts> discards;
-    std::vector<std::optional<std::uint8_t>> nobles;
-    static CleanupScratch& local() {
-        thread_local CleanupScratch scratch;
-        return scratch;
-    }
-};
-
-void append_number(std::string& output, const unsigned value) {
-    std::array<char, 4> digits;
-    const auto result = std::to_chars(digits.data(), digits.data() + digits.size(), value);
-    output.append(digits.data(), result.ptr);
-}
-
-// `cleanup|d=<six returned counts>|n=<slot or ->`.
-template <typename Count>
-void append_cleanup_key(
-    std::string& key,
-    const std::array<Count, kTokenColorCount>& returned,
-    const std::optional<std::uint8_t> noble_slot) {
-    key += "cleanup|d=";
-    for (std::size_t color = 0; color < returned.size(); ++color) {
-        if (color != 0) key.push_back(',');
-        append_number(key, static_cast<std::uint8_t>(returned[color]));
-    }
-    key += "|n=";
-    if (noble_slot) {
-        append_number(key, *noble_slot);
-    } else {
-        key.push_back('-');
-    }
 }
 
 // A noble already satisfied is eligible after any primary. Otherwise a single
@@ -163,18 +120,18 @@ void main_choices(const State& state, const Catalog& catalog, std::vector<TurnCh
         choices[0] = TurnChoice::pass_forced(eligible.current);
         return;
     }
-    choices.resize(prefix);
     choices.reserve(count);
+    choices.resize(prefix);
     TurnChoice* out = choices.data();
     const auto* reserved = kPurchaseSourceBits[state.current_player].data();
     const auto* visible = kPurchaseSourceBits[kMaxPlayers].data();
     for (const auto key : buys) {
         const auto* source = (key & detail::PurchaseSet::kVisibleBuy) ? visible : reserved;
         const std::uint64_t pay_bytes = __builtin_bswap64(key & ~detail::PurchaseSet::kVisibleBuy);
-        const SlotMask noble = eligible.current | eligible.unlocked[(key >> 7) & 7U];
-        const std::uint64_t bits = source[(key >> 10) & 15U]
+        const SlotMask noble = eligible.current | eligible.unlocked[detail::purchase_key::bonus(key)];
+        const std::uint64_t bits = source[detail::purchase_key::position(key)]
             | pack_payment_nibbles(pay_bytes)
-            | ((key & 127ULL) << TurnChoice::kCardShift)
+            | (std::uint64_t{detail::purchase_key::card_id(key)} << TurnChoice::kCardShift)
             | (static_cast<std::uint64_t>(noble) << TurnChoice::kEligibleShift);
         *out++ = TurnChoice(bits);
     }
@@ -246,59 +203,38 @@ TurnStep complete_turn(
     return step;
 }
 
-// Counts return vectors for `excess` (1..3) without heap allocation.
-// Excess == 1 is the only case reachable after a MAIN reservation (+1 gold).
-std::size_t count_discard_variants(
-    const std::array<std::uint8_t, kTokenColorCount>& tokens,
-    const unsigned excess,
-    std::array<std::uint8_t, kTokenColorCount>& forced_return) noexcept {
-    if (excess == 0) {
-        forced_return = {};
-        return 1;
+// Enumerate the multiset by its lowest remaining colour, highest index first.
+// This gives lexicographic count order, without permutations or a sort. Depth
+// is the excess (at most three); the usual no-return case emits immediately.
+using Return = std::array<std::uint8_t, kTokenColorCount>;
+
+template <typename Emit>
+void visit_returns(const Return& held, Return& returned, const std::size_t first,
+                   const int left, const Emit& emit) {
+    if (!left) {
+        emit(returned);
+        return;
     }
-    if (excess == 1) {
-        std::size_t nonzero = 0;
-        std::size_t last = 0;
-        for (std::size_t c = 0; c < kTokenColorCount; ++c) {
-            if (tokens[c] != 0) {
-                ++nonzero;
-                last = c;
-            }
-        }
-        if (nonzero == 1) {
-            forced_return = {};
-            forced_return[last] = 1;
-        }
-        return nonzero;
+    for (std::size_t color = held.size(); color-- > first;) {
+        if (returned[color] == held[color]) continue;
+        ++returned[color];
+        visit_returns(held, returned, color, left - 1, emit);
+        --returned[color];
     }
-    // Excess >= 2: only possible in intermediate states (e.g. validated CLEANUP inputs).
-    std::size_t nonzero = 0;
-    std::size_t last = 0;
-    for (std::size_t c = 0; c < kTokenColorCount; ++c) {
-        if (tokens[c] != 0) {
-            ++nonzero;
-            last = c;
-        }
-    }
-    if (nonzero == 1) {
-        forced_return = {};
-        forced_return[last] = static_cast<std::uint8_t>(excess);
-        return 1;
-    }
-    // Small DP over 6 colors for exact count of compositions summing to `excess`.
-    std::array<std::size_t, 4> dp{};
-    dp[0] = 1;
-    for (std::size_t c = 0; c < kTokenColorCount; ++c) {
-        const unsigned have = tokens[c];
-        if (have == 0) continue;
-        for (int s = static_cast<int>(excess); s >= 1; --s) {
-            std::size_t ways = dp[static_cast<std::size_t>(s)];
-            const int lim = std::min<int>(s, static_cast<int>(have));
-            for (int k = 1; k <= lim; ++k) ways += dp[static_cast<std::size_t>(s - k)];
-            dp[static_cast<std::size_t>(s)] = ways;
-        }
-    }
-    return dp[excess];
+}
+
+template <typename Emit>
+void visit_returns(const Return& held, const Emit& emit) {
+    int total = 0;
+    for (const auto count : held) total += count;
+    Return returned{};
+    visit_returns(held, returned, 0, std::max(0, total - kHoldLimit), emit);
+}
+
+SlotMask cleanup_nobles(const State& state, const Catalog& catalog) {
+    const auto& player = state.players[state.current_player];
+    return player.purchased_cards < catalog.minimum_noble_bonuses()
+        ? 0 : detail::eligible_noble_mask(state, catalog, player.bonuses);
 }
 
 }  // namespace
@@ -487,29 +423,6 @@ TurnStep apply_cleanup(
         decision.state, choice.returned(), choice.noble_slot(), max_game_plies, catalog);
 }
 
-std::string_view decision_phase_name(const DecisionPhase phase) {
-    return phase == DecisionPhase::Main ? "main" : "cleanup";
-}
-
-std::string choice_key(const TurnChoice& choice) {
-    std::string key;
-    detail::append_choice_key(key, choice);
-    return key;
-}
-
-const TurnChoice& find_choice(
-    const std::vector<TurnChoice>& choices,
-    const std::string_view action_key) {
-    const auto found = std::partition_point(
-        choices.begin(), choices.end(),
-        [&](const TurnChoice& choice) { return choice_key(choice) < action_key; });
-    if (found == choices.end() || choice_key(*found) != action_key) {
-        throw std::invalid_argument(
-            "action key is not a legal choice of this decision: " + std::string(action_key));
-    }
-    return *found;
-}
-
 namespace detail {
 
 namespace {
@@ -518,23 +431,14 @@ void fill_cleanup_choices(
     const State& state,
     const Catalog& catalog,
     std::vector<TurnChoice>& choices) {
-    const PlayerState& player = state.players[state.current_player];
-    CleanupScratch& scratch = CleanupScratch::local();
-    std::vector<TokenCounts>& returns = scratch.discards;
-    discard_variants(player, TokenCounts{}, returns);
-    std::vector<std::optional<std::uint8_t>>& nobles = scratch.nobles;
-    noble_choices(state, catalog, player.bonuses, nobles);
+    const SlotMask nobles = cleanup_nobles(state, catalog);
     choices.clear();
-    choices.reserve(returns.size() * nobles.size());
-    for (const TokenCounts& variant : returns) {
-        std::array<std::uint8_t, kTokenColorCount> returned{};
-        for (std::size_t color = 0; color < kTokenColorCount; ++color) {
-            returned[color] = static_cast<std::uint8_t>(variant[color]);
+    visit_returns(state.players[state.current_player].tokens, [&](const Return& returned) {
+        if (!nobles) choices.push_back(TurnChoice::cleanup(returned));
+        for (unsigned mask = nobles; mask; mask &= mask - 1) {
+            choices.push_back(TurnChoice::cleanup(returned, std::countr_zero(mask)));
         }
-        for (const auto noble : nobles) {
-            choices.push_back(TurnChoice::cleanup(returned, noble));
-        }
-    }
+    });
 }
 
 }  // namespace
@@ -542,15 +446,11 @@ void fill_cleanup_choices(
 CleanupSupport cleanup_support(const State& state, const Catalog& catalog) {
     const PlayerState& player = state.players[state.current_player];
     CleanupSupport support;
-    unsigned total = 0;
-    for (const std::uint8_t count : player.tokens) total += count;
-    const unsigned excess = total > 10U ? total - 10U : 0U;
-    const std::size_t discard_count =
-        excess <= 3U ? count_discard_variants(player.tokens, excess, support.forced_return) : 0U;
-    SlotMask noble_mask = 0;
-    if (player.purchased_cards >= catalog.minimum_noble_bonuses()) {
-        noble_mask = eligible_noble_mask(state, catalog, player.bonuses);
-    }
+    std::size_t discard_count = 0;
+    visit_returns(player.tokens, [&](const Return& returned) {
+        if (++discard_count == 1) support.forced_return = returned;
+    });
+    const SlotMask noble_mask = cleanup_nobles(state, catalog);
     const std::size_t eligible_count = static_cast<std::size_t>(std::popcount(noble_mask));
     support.count = discard_count * std::max<std::size_t>(1, eligible_count);
     if (support.count == 1 && eligible_count == 1) {
@@ -574,17 +474,14 @@ void legal_choices(
     throw std::invalid_argument("unknown decision phase");
 }
 
-void append_choice_key(std::string& output, const TurnChoice& choice) {
-    switch (choice.phase()) {
-        case DecisionPhase::Main:
-            output += kMainKeyPrefix;
-            append_primary_key(output, choice.primary());
-            return;
-        case DecisionPhase::Cleanup:
-            append_cleanup_key(output, choice.returned(), choice.noble_slot());
-            return;
-    }
-    throw std::invalid_argument("unknown decision phase");
+void discard_variants(const PlayerState& player, const TokenCounts& take, std::vector<TokenCounts>& out) {
+    Return held = player.tokens;
+    for (std::size_t color = 0; color < held.size(); ++color) held[color] += take[color];
+    out.clear();
+    visit_returns(held, [&](const Return& returned) {
+        auto& counts = out.emplace_back();
+        std::copy(returned.begin(), returned.end(), counts.begin());
+    });
 }
 
 void token_takes(const State& state, std::vector<TokenCounts>& takes) {
@@ -594,7 +491,8 @@ void token_takes(const State& state, std::vector<TokenCounts>& takes) {
     for (std::size_t color = 0; color < kGemColorCount; ++color) {
         if (state.bank_tokens[color] != 0) colors[available++] = color;
     }
-    if (available > 3) {
+    static_assert(kMaxTake == 3);
+    if (available > kMaxTake) {
         // Every three distinct available colours, in lexicographic index order.
         for (std::size_t first = 0; first < available; ++first) {
             for (std::size_t second = first + 1; second < available; ++second) {
@@ -614,31 +512,11 @@ void token_takes(const State& state, std::vector<TokenCounts>& takes) {
         takes.push_back(take);
     }
     for (std::size_t color = 0; color < kGemColorCount; ++color) {
-        if (state.bank_tokens[color] < 4) continue;
+        if (state.bank_tokens[color] < kDoubleThreshold) continue;
         TokenCounts take{};
         take[color] = 2;
         takes.push_back(take);
     }
-}
-
-ValidationResult validate_resolved_draws(const State& state, const Catalog& catalog) {
-    const TierCounts counts = tier_counts(state, catalog);
-    for (std::size_t tier = 0; tier < kTierCount; ++tier) {
-        const bool gap = std::any_of(
-            state.market_card_ids.begin() + tier * kMarketSlotsPerTier,
-            state.market_card_ids.begin() + (tier + 1) * kMarketSlotsPerTier,
-            [](const auto& value) { return !value.has_value(); });
-        if (gap && counts.deck[tier] != 0) {
-            return invalid("a market slot is vacant with no pending draw");
-        }
-    }
-    const PlayerState& actor = state.players[state.current_player];
-    if (std::any_of(actor.reserves.begin(), actor.reserves.end(), [](const auto& reserve) {
-            return reserve && !reserve->card_id;
-        })) {
-        return invalid("the actor's blind reservation awaits its draw");
-    }
-    return ValidationResult{true, {}};
 }
 
 }  // namespace detail

@@ -1,4 +1,4 @@
-"""Practical play: one match between seats of any kind, its log, archive and loopback server."""
+"""Native match hosting and loopback play."""
 from splendor_play.agents import (
     Agent, AgentFactory, GameRules, Job, MatchSetup, Move, PlayerRef, Publish, Thought,
 )

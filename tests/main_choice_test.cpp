@@ -33,8 +33,7 @@ bool has_key(const std::vector<std::string>& keys, const std::string& key) {
     return std::find(keys.begin(), keys.end(), key) != keys.end();
 }
 
-// A turn start whose actor holds exactly the cost of a scoring market card, `prestige`
-// short of nothing: its purchase reaches the target. The tokens come from the bank.
+// Exact-cost scoring buy reaches the target; tokens come from bank.
 struct ScoringFixture {
     State state;
     TurnChoice buy;
@@ -78,8 +77,7 @@ ScoringFixture scoring_fixture(
 
 }  // namespace
 
-// MAIN keys spell their primary in the staged grammar and ascend in byte order; the
-// grammar is persisted alignment metadata, so these bytes are contract.
+// Persisted MAIN grammar and byte order are contract.
 TEST(MainChoice, KeysSpellThePrimaryAndAscend) {
     using namespace splendor;
     const Catalog catalog = load_catalog();
@@ -97,7 +95,6 @@ TEST(MainChoice, KeysSpellThePrimaryAndAscend) {
         keys, "main|reserve_visible|d=0,0,0,0,0,1|p=0,0,0,0,0,0|z=market|t=1|s=0|c="
             + std::to_string(first)));
 
-    // A reserved card the actor can pay exactly, drawn from the deck.
     const auto reserved = std::find_if(
         state.unknown_card_ids.begin(), state.unknown_card_ids.end(), [&](const std::uint16_t id) {
             const Card& card = catalog.card(id);
@@ -135,9 +132,7 @@ TEST(MainChoice, KeysSpellThePrimaryAndAscend) {
         << "ten held tokens admit the null move";
 }
 
-// The ply cap is a neutral truncation that keeps the final evidence; reaching the target
-// without equal turns stays a truncation, and equal-turn termination takes precedence over
-// a simultaneous cap.
+// Target without equal turns is capped; equal-turn finish beats a simultaneous cap.
 TEST(MainChoice, CapTerminationIsNeutralAndEqualTurnsTakePrecedence) {
     using namespace splendor;
     const Catalog catalog = load_catalog();

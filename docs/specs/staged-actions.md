@@ -12,181 +12,91 @@ tags:
 
 ## Scope
 
-`splendor-staged-action-v1` defines decisions for the games of every seat count
-(`game_contract(n)` for two to four seats). Games start from ordinary setup or a
-validated supplied MAIN state.
-[turn.hpp](../../include/splendor/turn.hpp) owns the executable boundary;
-[observations](observations.md) owns seat knowledge.
+`splendor-staged-action-v1` covers 2–4 seats, from setup or a validated omniscient MAIN
+state. [turn.hpp](../../include/splendor/turn.hpp) owns transitions.
 
 ## Game rules
 
-Colors are `[white, blue, green, red, black, gold]`; costs/bonuses omit gold.
-The supply is four of each gem color with two seats, five with three and seven with four,
-and five gold; setup reveals one noble more than the seats. One setup seed deals the same
-decks and noble order at every seat count. The game fixes:
+Colors: `[white, blue, green, red, black, gold]`; costs/bonuses omit gold. Supply:
+4/5/7 per gem for 2/3/4 seats, five gold. Setup shares deck and noble order across
+seat counts and reveals `seats + 1` nobles.
 
-- A take is three tokens of different colors (one of each available non-gold color when
-  fewer than three are available, never fewer), or two of one color from a pile of at
-  least four. Held tokens never block a take: the excess over ten is returned.
-- A visible reserve needs an occupied slot; a blind reserve needs a tier whose deck
-  holds a card; both need fewer than three reserves and take one gold when the bank
-  holds gold.
-- A blind reservation draws the top card of the named tier's deck into the actor's
-  reserve face down: its identity is the owner's alone until it is bought.
-- All legal payments after bonuses are choices; gold may pay for any color, even one the
-  payer holds. Overflow returns reach exactly ten tokens. Noble choice and draw placement
-  follow the staged turn below.
-- Reaching 15 prestige triggers the final round. Finish when every seat has had equal
-  turns, immediately before returning to the starting player. The winners are the seats of
-  greatest prestige and, among them, fewest purchased cards; seats still equal share the
-  win (with two seats, a draw).
-- `max_game_plies` is an explicit positive uint32 safety limit counting completed
-  turns from zero, not the objective. Equal-turn target termination wins precedence
-  over a simultaneous cap; cap-only termination has no winner.
-- Outcome law: a seat's utility is `u_i = (N r_i - 1) / (N - 1)` for its win share
-  `r_i = 1/m` of the `m` winners among `N` seats (`seat_utilities`). A sole winner scores 1
-  and every other seat `-1/(N-1)`; no winner is an N-way tie worth 0 to every seat.
+- Take three distinct available gems (all if fewer), or two of a color with at least
+  four in bank. Return overflow to ten; holding size never blocks a take.
+- Reserve an occupied slot or nonempty deck with fewer than three reserves; take gold
+  if available. Blind identities are private until purchase.
+- After bonuses, choose any legal payment, including voluntary gold substitutions.
+- At 15 prestige, finish the round with equal turns. Maximize prestige, then minimize
+  purchased cards; ties share the win. Positive uint32 `max_game_plies` counts completed
+  turns; cap-only ends have no winner. Equal-turn target termination takes precedence.
+- Utility is `u_i = (N r_i - 1)/(N - 1)` for win share `r_i` among `N` seats;
+  no winner gives all seats zero.
 
 ## Turn
 
-```text
-MAIN -> primary effect -> owed draw, when any -> joint CLEANUP -> turn end
-```
+`MAIN → primary → owed draw → joint CLEANUP → turn end`
 
-| Family | MAIN commits | Owed draw | Left to CLEANUP |
-| --- | --- | --- | --- |
-| Take | Gain and return in gain/give normal form (below) | none | Noble |
-| Visible reserve | Target and its gold, when the bank has gold | Public refill of the slot | Overflow return; noble |
-| Blind reserve | Tier and its gold, when the bank has gold | Private reveal to the owner | Overflow return; noble |
-| Visible buy | Target and its complete payment | Public refill of the slot | Noble |
-| Reserved buy | Target and its complete payment | none | Noble |
-| Forced pass | The canonical primary, only when no other choice exists | none | Noble |
-
-- A take is one choice per afterstate, in gain/give normal form: a gain `G` (any
-  sub-multiset of a legal take, the empty one included) and a return `R` of colors
-  outside `G`, gold allowed, with `|R| = max(0, held + |G| − 10)`. A gain that is not a
-  legal take is legal only if the hand ends at exactly ten. `(G, R)` is the positive and
-  negative part of the net delta of any legal take followed by any return
-  (`StagedTurn.TakesAreTheGainGiveNormalFormOfOfficialTraces`,
-  [turn_test.cpp](../../tests/turn_test.cpp)). A platform that
-  stages take-then-discard plays `(G, R)` as any legal take `T ⊇ G` returning `(T − G) + R`.
-- The null move is the empty gain: legal exactly when the actor holds ten tokens and some
-  take is legal.
-- A MAIN choice's meaning depends only on its family: never on the draw, tier size,
-  cleanup count, or whether the turn ends the game. No MAIN choice fixes its turn's cleanup.
-- A MAIN choice selects no noble. It exposes the nobles eligible once its primary
-  applies, carried-over eligibility included, at any cardinality.
-- A vacated market slot is refilled before CLEANUP while its tier holds cards; the
-  placed card leaves the unknown set in the same step. An empty tier leaves the slot
-  empty. A blind reservation's draw fills the owner's slot with the drawn identity,
-  concealed; it never touches the market.
-- A joint cleanup is a complete return to ten tokens crossed with an eligible noble;
-  with neither obligation there is exactly one empty cleanup. It applies return, then at
-  most one noble, then end-of-turn adjudication and exactly one actor transition.
-- A CLEANUP decision is the same actor after primary and draw: the actor may hold up to
-  thirteen tokens while every other seat holds at most ten, an unrecorded reached target
-  is valid, no draw is owed, the actor knows its own reserves, and every other state
-  invariant holds. A MAIN decision is a stable turn start.
-- A decision with one legal choice, MAIN or CLEANUP, is applied without policy, search or
-  training record. A forced MAIN may still be followed by a discretionary CLEANUP.
-- Terminal facts read prestige, purchases and ply, never the market or reserves, and
-  arise only when a turn completes. A turn whose only cleanup ends the game is
-  adjudicated without drawing; a discretionary cleanup is exposed after the draw even if
-  every cleanup ends the game.
-- The [action tree](#action-tree) groups a decision's legal choices; it is neither a
-  rule, an input, nor a key. Certified outcomes belong to consumers that prove them.
-- Transitions trust their inputs: a valid decision and one of its legal choices (or an
-  engine-produced `MainOutcome`) yield a valid successor, so transitions check only their
-  own operation. Full validation happens where outside input enters: supplied starts,
-  `decision_choices` and consumers' decoded inputs.
+- Take commits the net delta: `G` is a sub-multiset of a legal take `T`; return `R`
+  outside `G`, gold allowed, with `|R| = max(0, held + |G| − 10)`. Partial gains
+  must end at ten. Null gain requires ten held and some legal `T`. Platforms taking
+  before discard can return `(T − G) + R`.
+- Reservations commit available gold even if it causes overflow. Buys commit full
+  payment. Pass exists only when nothing else does. MAIN exposes eligible nobles
+  including carryover, but commits none and is independent of chance and cleanup.
+- A draw atomically removes the card from unknowns and fills the vacated market slot
+  or blind reserve. Empty tiers leave market holes. CLEANUP crosses complete returns
+  with eligible nobles (use a single empty option for an absent obligation), then
+  applies return, claim, adjudication and one actor transition.
+- CLEANUP keeps the actor, allows up to 13 held (others ≤10) and an unrecorded target,
+  and owes no draw. Singleton choices bypass policy, search and training records.
+- Terminal facts ignore draws. If the only cleanup ends play, skip public refill
+  but still resolve blind reservation. Discretionary cleanup follows the draw even
+  if all options end play.
+- Transitions trust valid decisions and their choices or engine outcomes. Validate
+  external states and `decision_choices` inputs at entry.
 
 ## Primary effects
 
-[primary.hpp](../../include/splendor/primary.hpp) owns `Primary`, the effect a MAIN
-choice commits. It carries exactly its family's fields:
-
-| Family | Delta / payment | Fields |
-| --- | --- | --- |
-| `take` | Gain/give net delta, zero only for the null move / zero | none |
-| `reserve_visible` | One gold when the bank holds gold, else zero / zero | Tier, market slot, card |
-| `reserve_blind` | One gold when the bank holds gold, else zero / zero | Tier |
-| `buy_visible` | Zero / a legal payment | Tier, market slot, card |
-| `buy_reserved` | Zero / a legal payment | Tier, the acting seat as owner, reserve slot, card |
-| `pass_forced` | Zero / zero | none |
-
-A reservation takes its gold even when cleanup returns a token. Choices that differ in
-payment, card, location or tier are distinct. The primary key is
+[`Primary`](../../include/splendor/primary.hpp) owns family fields. Buy carries payment;
+take or reserve carries delta; unused fields are empty. Blind reserve names only tier;
+reserved buy names the actor's slot and card.
 
 ```text
 family "|d=" i8x6 "|p=" u8x6 "|z=" zone
        ["|t=" tier] ["|s=" slot] ["|o=" owner] ["|r=" reserve_slot] ["|c=" card]
 ```
 
-`d` and `p` are six comma-separated decimals; an optional field appears exactly when
-the family carries it, in the displayed order. The zone is the family's: `none` (take,
-pass), `market` (visible reserve or buy), `deck` (blind reserve), `self_reserve`
-(reserved buy). [main_choice_test.cpp](../../tests/main_choice_test.cpp) pins the bytes.
+Counts are comma-separated decimals; optional fields follow family and shown order.
+Zones: `none` (take/pass), `market`, `deck` (blind reserve), `self_reserve`.
 
 ## Action tree
 
-[action_tree.hpp](../../include/splendor/action_tree.hpp) owns it. A decision
-keeps one joint law over its legal choices (the leaves); the tree only groups them and
-never adds a decision:
+[`action_tree`](../../include/splendor/action_tree.hpp) groups existing leaves, not
+decisions or keys. Local intents belong to one family; sum probabilities over leaves.
 
-| Family | Intent (gain side) | Parameter (give side) |
+| Family | Intent | Parameter |
 | --- | --- | --- |
-| `take` | The gain `G` (the null move: empty) | The return `R` |
-| `reserve` | The market card or deck tier, with its forced gold | none |
-| `buy` | The card, from the market or the actor's reserve | The complete payment |
-| `pass` | The forced pass | none |
-
-- A CLEANUP decision is one family, `cleanup`, each choice its own intent.
-- Intents are local to a decision and each belongs to one family. Family and intent
-  probabilities are sums over their leaves.
-- A policy of any granularity over the tree is a law over its leaves; the engine's
-  [granularity-neutral surfaces](game-engine.md#granularity-neutral-choices) expose each
-  leaf's components for consumers that stage differently.
+| Take | Gain | Return |
+| Reserve | Market card or tier with gold | — |
+| Buy | Card | Payment |
+| Pass | Forced pass | — |
+| Cleanup | One intent per choice | — |
 
 ## Keys
 
-| Phase | Key |
-| --- | --- |
-| MAIN | `main\|<primary key>` ([primary effects](#primary-effects)) |
-| CLEANUP | `cleanup\|d=w,b,g,r,k,gold\|n=<noble slot or ->` |
-
-Choices are ordered by ascending key. A key from another phase or decision is rejected
-before any state change. Keys are alignment metadata, never trainable inputs. A blind
-reservation's key names its tier and no card; a buy from a concealed reserve names the
-card, so its key exists only in its owner's decisions.
-
-`choice_key` derives keys from choices; field ordering must reproduce key-byte ordering.
-Counts use single decimal digits at supported player counts; card IDs may be longer.
-Changing the grammar must preserve this equivalence or revise the ordering contract.
+`main|<primary key>` or `cleanup|d=w,b,g,r,k,gold|n=<slot or ->`.
+`choice_key` defines ascending byte order. Reject keys outside the pending decision
+before mutation. Keys align records, never trainable inputs; only the owner can
+name a concealed buy. Field comparators must reproduce byte ordering.
 
 ## Chance and knowledge
 
-- An owed draw's law is the state's unknown cards of the tier, each equiprobable
-  (`MainOutcome::outcome_card_ids`): the physical deck in a complete world, the seat's
-  marginal law in its own view, where the other seats' concealed cards of that tier are
-  among the outcomes. Terminal facts never read a draw, so an ending turn is adjudicated
-  before it: its public refill is left undrawn, while its blind reservation is still
-  drawn into the final world, which names every card (`StagedTurn.EndingBlindReservationStillDrawsForItsOwner`).
-- The environment draws with the episode's own seed domain
-  ([seed law](../../include/splendor/seed.hpp), [episode seeds](../../include/splendor/detail/episode.hpp)), never with an agent's
-  decision seed.
-- MAIN observations, choices and keys depend only on the turn start as the actor
-  knows it; no draw preview exists at MAIN. `MainOutcome` enumerates draw outcomes for
-  consumers that evaluate them.
-- A CLEANUP observation shows the actual refilled market, or the actor's revealed
-  reservation, with the correspondingly depleted unknown set.
-- Every decision is presented to its actor as the actor's view
-  ([observations](observations.md)); perspective changes only at the actor transition.
+`MainOutcome::outcome_card_ids` is uniform over tier unknowns: physical deck in a
+world, marginal law including other concealed reserves in a view. Draw with the
+episode seed, never an agent seed. MAIN has no preview; CLEANUP sees the realized
+public refill or private reveal. [Observe](observations.md) for the current actor.
 
 ## Seat counts
 
-- Actor, observer and owner are distinct seat arguments in the engine, observation,
-  and their consumers; nothing in the engine assumes `other == 1 - seat`.
-- Cyclic seat order and equal-turn termination are the only seat arithmetic.
-- Terminal utilities are seat-indexed vectors and winners a seat set; nothing flips signs.
-- The gain/give normal form and the action tree read only the bank and the hand: larger
-  supplies change only which gains exist and more nobles only CLEANUP, never the tree's form.
+Keep actor, observer and owner distinct. Use cyclic order and seat-indexed utilities;
+never flip signs or assume two seats.

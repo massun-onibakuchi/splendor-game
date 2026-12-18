@@ -29,7 +29,7 @@ TEST(MatchTest, TimeoutUsesSeatPolicyAndPreservesThePendingBoard) {
     ASSERT_TRUE(result);
     EXPECT_EQ(result->reason, MatchTermination::Timeout);
     EXPECT_EQ(result->timed_out_seat, 1);
-    EXPECT_EQ(result->winners, 0b01);  // wins on time despite lower prestige
+    EXPECT_EQ(result->winners, 0b01);  // Timeout beats prestige.
     EXPECT_EQ(result->final_prestige, (std::array<std::uint16_t, kMaxPlayers>{3, 8}));
     EXPECT_EQ(result->purchased_cards, (std::array<std::uint8_t, kMaxPlayers>{0, 4}));
     EXPECT_EQ(state, before);
@@ -85,7 +85,6 @@ TEST(MatchTest, DecidedHistoryKeepsSelectedDecisionsAsEachSeatKnewThem) {
     std::vector<TurnChoice> chosen;
     while (!episode.is_terminal()) {
         const auto& choices = episode.legal_choices();
-        // Blind reservations conceal cards from the other seat.
         const auto blind = std::find_if(choices.begin(), choices.end(), [](const TurnChoice& choice) {
             return choice.is_main() && choice.family() == PrimaryFamily::ReserveBlind;
         });

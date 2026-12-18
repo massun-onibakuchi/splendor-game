@@ -9,9 +9,7 @@
 
 namespace splendor::detail {
 
-// Decision-local interning. Gains and purchases can recur non-contiguously in
-// key order. A card occupies exactly one source and a gain has five ternary
-// digits (gold is never taken). Zero means unseen, entries store index + 1.
+// Gains and purchases interleave. Cache index + 1 by five ternary gem digits or card ID.
 class ActionIntents {
 public:
     explicit ActionIntents(const std::size_t choices) {

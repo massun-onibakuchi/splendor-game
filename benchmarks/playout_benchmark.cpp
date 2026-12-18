@@ -1,10 +1,5 @@
-// Uniform-random playouts through the engine's two execution surfaces:
-//
-//   staged    trusted staged primitives (`detail::play_forced`, `detail::play_choice`)
-//   recorded  the recorded `TurnEpisode` a match host drives, its trace drained per choice
-//
-// Usage: splendor_game_benchmark [games] [seed] [players]. The checksum ties each surface's
-// play to its seed, so a change that alters play shows here before it shows in timings.
+// Usage: splendor_game_benchmark [games] [seed] [players].
+// Uniform staged vs. recorded playouts; checksum detects changes in play.
 
 #include "splendor/catalog.hpp"
 #include "splendor/episode.hpp"

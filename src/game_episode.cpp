@@ -20,8 +20,7 @@ TurnEpisode::TurnEpisode(
     settle();
 }
 
-// The forced-decision law of `detail::play_forced`, recording each applied choice. Every
-// decision here is engine-produced, so its choices are generated without revalidation.
+// Record forced choices without revalidating engine decisions.
 void TurnEpisode::settle() {
     for (;;) {
         detail::legal_choices(decision_, catalog_, choices_);
@@ -31,8 +30,7 @@ void TurnEpisode::settle() {
     }
 }
 
-// `detail::play_choice`, recording the choice, the draw it owed and, after a MAIN, the
-// forced cleanup that completed its turn.
+// Record the choice, owed draw and forced cleanup.
 void TurnEpisode::apply(const TurnChoice choice, const bool forced) {
     TurnTraceStep step;
     step.choice = choice;

@@ -1,4 +1,4 @@
-"""Loopback HTTP server: a static board client and the JSON match API."""
+"""Loopback board and JSON match API."""
 
 from __future__ import annotations
 
@@ -27,18 +27,17 @@ _CONTENT_TYPES = {
     ".png": "image/png",
 }
 _ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
-# A restored log carries every search report; other bodies are a few hundred bytes.
+# Restored logs include search reports.
 _MAX_BODY = 32 * 1024 * 1024
 
 def _open_asset(path: str, flags: int) -> int:
-    # Check at open time: an allowlisted file can be replaced after startup.
+    # Recheck at open; allowlisted paths can change.
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
 
 def _assets(static: Path) -> dict[str, tuple[Path, str]]:
-    """The board's files by URL path: the directory's own files of a served type, with
-    `index.html` at `/`. Nothing below the directory is reachable."""
+    """Top-level board files only; index.html maps to /."""
     assets = {
         f"/{path.name}": (path, _CONTENT_TYPES[path.suffix])
         for path in static.iterdir()
@@ -51,7 +50,7 @@ def _assets(static: Path) -> dict[str, tuple[Path, str]]:
 
 
 class _Host:
-    """The server's one live match; a new or restored match replaces it."""
+    """Owns the server's sole live match."""
 
     def __init__(
         self, setup: MatchSetup, agents: AgentFactory, catalog_path: Path, archive: Archive
@@ -60,8 +59,6 @@ class _Host:
         self.agents = agents
         self.catalog = Catalog(catalog_path)
         self.archive = archive
-        # Static for the server's lifetime: offered actors and the seat counts they play, each
-        # seat count's rules, and the catalog.
         actors = [{**actor.summary(), "player_counts": list(actor.player_counts)} for actor in setup.actors]
         self.config = (
             '{"actors":' + json.dumps(actors)
@@ -69,15 +66,14 @@ class _Host:
             + ',"catalog":' + catalog_view(self.catalog) + "}"
         ).encode()
         self.lock = threading.Lock()
-        # Every mutation holds this: creations never load two model sessions at once, and
-        # no command reaches a match while it is being replaced.
+        # Serialize replacement with model initialization and commands.
         self._commands = threading.Lock()
         self._closed = False
         self.match: Match | None = None
         self.match_id = 0
 
     def command(self, path: str, body: Mapping[str, Any]) -> bool:
-        """Serialize replacements, commands and shutdown, not HTTP responses."""
+        """Serialize mutations, not HTTP responses."""
         with self._commands:
             if self._closed:
                 raise ValueError("the match host is closed")
@@ -111,13 +107,12 @@ class _Host:
         ))
 
     def _restore(self, request: Mapping[str, Any]) -> None:
-        """Restart a logged match, from an uploaded log or an archived game."""
+        """Restore an uploaded or archived log."""
         if set(request) not in ({"log"}, {"game_id"}):
             raise ValueError("restore needs exactly one of log or game_id")
 
         def create() -> Match:
-            # Read an archived log only once the live match is closed: its last
-            # decision may still be landing in that same archive.
+            # Closing may still update the requested archived log.
             log = (
                 json.dumps(request["log"]) if "log" in request
                 else self.archive.load(request["game_id"])
@@ -129,11 +124,7 @@ class _Host:
         self._install(create)
 
     def _install(self, create: Any) -> None:
-        """Replace the match under the command lock.
-
-        The current match is closed first: it stops searching, and its last archive write
-        lands before a restored copy of the same game starts writing.
-        """
+        """Close and flush the old match before installing its successor under the command lock."""
         self._close_match()
         match = create()
         with self.lock:
@@ -159,7 +150,7 @@ class _Host:
 
 
 def _seat(query: Mapping[str, list[str]], match: Match) -> int:
-    """The requested perspective seat, or the match's default."""
+    """Requested or default seat."""
     raw = (query.get("seat") or [None])[0]
     if raw is None:
         return match.default_perspective
@@ -196,8 +187,7 @@ def _handler(
             self._json({"error": message}, status)
 
         def _trusted(self) -> bool:
-            # A page from another origin must not drive the local match (DNS rebinding,
-            # cross-site form posts): pin Host, and Origin when a browser sends one.
+            # Pin Host and supplied Origin to prevent cross-origin commands.
             host = self.headers.get("Host", "")
             origin = self.headers.get("Origin")
             if host not in allowed_hosts or (
@@ -241,13 +231,12 @@ def _handler(
             if (query.get("match") or [None])[0] == str(match_id):
                 known = (query.get("since") or [""])[0]
                 since = int(known) if known.isascii() and known.isdecimal() else None
-            # Out-of-range numbers fail at the native boundary as OverflowError.
+            # Native overflow raises OverflowError.
             try:
                 body = match.state(_seat(query, match), since)
             except (OverflowError, ValueError) as error:
                 self._error(HTTPStatus.CONFLICT, str(error))
                 return
-            # The native state is a JSON object; the server names which match it belongs to.
             self._send(
                 HTTPStatus.OK, b'{"match_id":' + str(match_id).encode() + b"," + body[1:],
                 "application/json",
@@ -303,7 +292,7 @@ def _handler(
 
 
 class BoardServer(ThreadingHTTPServer):
-    """Closing the server also stops the live match's search."""
+    """Close also joins live search."""
 
     versus: _Host
 
@@ -322,8 +311,7 @@ def make_server(
     host: str,
     port: int,
 ) -> BoardServer:
-    """Bind the board in `static` on an IPv4 loopback address; port 0 picks a free one.
-    `agents` builds each agent seat of a new or restored match."""
+    """Bind IPv4 loopback; port 0 auto-selects. Build agents per seat."""
     address = ipaddress.ip_address(host)
     if address.version != 4 or not address.is_loopback:
         raise ValueError("the board server binds only to an IPv4 loopback address")
@@ -340,7 +328,7 @@ def make_server(
 
 
 def serve(server: BoardServer) -> None:
-    """Serve a `make_server` board until interrupted, then stop its live match."""
+    """Serve until interrupted, then stop search."""
     host, port = server.server_address[:2]
     print(
         f"Splendor board: http://{host}:{port}/ "

@@ -51,8 +51,7 @@ std::optional<TerminalFacts> play_choice(
     TurnStep step;
     if (decision.phase == DecisionPhase::Main) {
         MainOutcome outcome = apply_main(decision, selected, max_game_plies, catalog);
-        // The environment draws whatever the turn owes, an ending turn's blind
-        // reservation included: the final world names every card.
+        // Resolve even a terminal blind draw so the final world names every card.
         std::optional<std::uint16_t> card;
         if (outcome.awaiting_draw()) {
             card = select_episode_chance_card(

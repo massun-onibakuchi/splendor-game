@@ -9,9 +9,7 @@
 
 namespace splendor {
 
-// The game facts a persisted trace step binds: who chose what at which ply, whether it was
-// forced, and the public refill it caused. Display text, rendered choices, indexes, clocks
-// and agent reports are not game identity.
+// Replay identity binds ply, actor, key, force and public refill, not presentation.
 struct RecordedStep {
     std::uint32_t game_ply{};
     std::uint8_t actor{};
@@ -21,7 +19,6 @@ struct RecordedStep {
     std::optional<std::uint16_t> refill_card;
 };
 
-// Verifies persisted game facts against generated native traces, incrementally.
 class TraceReplay {
 public:
     explicit TraceReplay(std::vector<RecordedStep> expected);

@@ -17,7 +17,7 @@ const Catalog& catalog() {
     return loaded;
 }
 
-// Two-seat games end at `max_game_plies`, larger tables after as many rounds. D plays duels only.
+// Larger tables cap at the same round; D plays only duels.
 MatchHost host(const std::uint32_t max_game_plies = 160) {
     MatchHost out{"test-match-log", {},
                   {Actor{"A", "a-id", Json::parse(R"({"label":"A"})"), {2, 3, 4}},
@@ -47,7 +47,6 @@ Json state(Match& match, const std::uint8_t perspective, const double now) {
     return Json::parse(match.state(perspective, std::nullopt, now));
 }
 
-// Plays the pending agent move with its first legal choice, as a search would select.
 void play_agent_first(Match& match, const double now, const std::string& report = R"({"note":1})") {
     const std::optional<Job> job = match.job();
     ASSERT_TRUE(job && job->kind == JobKind::Move);
@@ -90,20 +89,19 @@ TEST(MatchHost, SettingsSeatAnyKindsAtEverySupportedCount) {
         R"({"kind":"turn","human_seconds":60,"agent_seconds":5,"timeout":"flag"})"), 0), std::invalid_argument);
 }
 
-// A human and an agent alternate: the human submits keys at its revision, the agent's move
-// arrives as a selection index from the job the match scheduled.
+// Humans submit revision-bound keys; agents submit job-bound indexes.
 TEST(MatchHost, HumanAndAgentAlternateThroughJobsAndKeys) {
     Match match(catalog(), host(), settings({human(), agent("A")}), 1'700'000'000'000ULL);
     EXPECT_FALSE(match.job());
-    EXPECT_FALSE(match.take_unsaved());  // a never-started match has no log
+    EXPECT_FALSE(match.take_unsaved());
     match.start(0);
     EXPECT_TRUE(match.take_unsaved());
-    EXPECT_FALSE(match.job());  // the human moves first and the agent does not ponder
+    EXPECT_FALSE(match.job());
     Json view = state(match, 0, 10);
     ASSERT_FALSE(view.at("choices").as_array("choices").empty());
     EXPECT_TRUE(state(match, 1, 10).at("choices").as_array("choices").empty());
     const std::string key = view.at("choices").as_array("choices")[0].at("key").as_string("key");
-    EXPECT_THROW(match.play(key, 5, 20), std::invalid_argument);  // stale revision
+    EXPECT_THROW(match.play(key, 5, 20), std::invalid_argument);  // Stale revision.
     EXPECT_THROW(match.play("not a legal key", 0, 20), std::invalid_argument);
     EXPECT_TRUE(match.clock().running());
     EXPECT_EQ(match.episode().decided(), 0U);
@@ -115,7 +113,7 @@ TEST(MatchHost, HumanAndAgentAlternateThroughJobsAndKeys) {
     match.publish(job->id, R"({"root_visits":3})", 3);
     view = state(match, 0, 30);
     EXPECT_EQ(view.at("thinking").at("live").at("simulations").as_uint("sims"), 3U);
-    EXPECT_THROW(match.play(key, 1, 40), std::invalid_argument);  // not a human's turn
+    EXPECT_THROW(match.play(key, 1, 40), std::invalid_argument);  // Agent turn.
     play_agent_first(match, 50);
     view = state(match, 0, 60);
     const Json::Array& log = view.at("log").as_array("log");
@@ -129,8 +127,6 @@ TEST(MatchHost, HumanAndAgentAlternateThroughJobsAndKeys) {
     EXPECT_EQ(view.at("revision").as_uint("revision"), 2U);
 }
 
-// Without humans the agents play each other to the end, and the log restores to the same
-// finished game.
 TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     Match match(catalog(), host(20), settings({agent("A"), agent("B")}), 1'700'000'000'000ULL);
     match.start(0);
@@ -143,8 +139,7 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     const std::unique_ptr<Match> restored = Match::restore(catalog(), host(20), log, now);
     EXPECT_EQ(restored->status(), MatchStatus::Finished);
     EXPECT_EQ(Json::parse(restored->archive_log(now)).at("steps"), log.at("steps"));
-    // Rendering a perspective for the first time after replay must not show
-    // later acquisitions in an earlier snapshot.
+    // First late read must not show later acquisitions.
     const Json reviewed = state(*restored, 1, now);
     bool bought = false;
     for (const Json& frame : reviewed.at("history").as_array("history")) {
@@ -176,8 +171,7 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     EXPECT_THROW(Match::restore(catalog(), host(20), forged, now), std::invalid_argument);
 }
 
-// Each seat count plays to its own cap and logs its own conditions; its log restores only
-// under that count's rules.
+// Restore each seat count under its own cap and rules.
 TEST(MatchHost, EachSeatCountPlaysUnderItsOwnRules) {
     MatchHost tables = host(20);
     tables.games[3].conditions = Json::parse(R"({"search":"table"})");
@@ -200,7 +194,6 @@ TEST(MatchHost, EachSeatCountPlaysUnderItsOwnRules) {
     EXPECT_THROW(Match::restore(catalog(), duels, log, now), std::invalid_argument);
 }
 
-// Two humans share the board: each sees choices only from its own seat's perspective.
 TEST(MatchHost, HumansTakeTurnsFromTheirOwnPerspectives) {
     Match match(catalog(), host(), settings({human(), human()}), 1'700'000'000'000ULL);
     match.start(0);
@@ -226,7 +219,7 @@ TEST(MatchHost, AnExpiredBankLosesForTheTimedOutSeatAlone) {
     EXPECT_EQ(view.at("result").at("timed_out_seat").as_uint("seat"), 0U);
 }
 
-// A log's timeout must be its restored clock's own: less pending use is a forged result.
+// Forged timeout: pending use below deadline.
 TEST(MatchHost, ATimeoutRestoresOnlyFromAnExpiredClock) {
     Match match(catalog(), host(), settings({human(), agent("A")}, R"({"kind":"bank","seconds":1})"),
                 1'700'000'000'000ULL);
@@ -257,7 +250,6 @@ TEST(MatchHost, StaleCompletionsCannotExpireTheNextJob) {
     EXPECT_EQ(match.episode().decided(), 1U);
 }
 
-// A malformed agent report leaves its move due, so the host can report the failure.
 TEST(MatchHost, AMalformedAgentReportFailsItsSearch) {
     Match match(catalog(), host(), settings({agent("A"), human()}), 1'700'000'000'000ULL);
     match.start(0);
@@ -269,7 +261,6 @@ TEST(MatchHost, AMalformedAgentReportFailsItsSearch) {
     EXPECT_EQ(match.status(), MatchStatus::Paused);
 }
 
-// A paused game restarts paused at the same decision with the pending turn's use.
 TEST(MatchHost, APausedLogRestartsAtItsPendingDecision) {
     Match match(catalog(), host(), settings({human(), agent("A")}), 1'700'000'000'000ULL);
     match.start(0);
@@ -290,8 +281,7 @@ TEST(MatchHost, APausedLogRestartsAtItsPendingDecision) {
 TEST(MatchHost, CleanupGetsAFreshAllowanceOnlyOnceAcrossPauseAndRestore) {
     Match match(catalog(), host(), settings({agent("A"), agent("B")}), 1'700'000'000'000ULL);
     match.start(0);
-    // Both take three twice, then two of one untouched color each, then the last
-    // two colors. Reserving with ten tokens leaves a discretionary return.
+    // Fill both hands to make reserve gold trigger discretionary return.
     double now = 0;
     for (const auto delta : {"1,1,1,0,0,0", "1,1,1,0,0,0", "1,1,1,0,0,0", "1,1,1,0,0,0",
                              "0,0,0,2,0,0", "0,0,0,0,2,0", "0,0,0,1,1,0", "0,0,0,1,1,0"}) {
@@ -322,8 +312,7 @@ TEST(MatchHost, CleanupGetsAFreshAllowanceOnlyOnceAcrossPauseAndRestore) {
     EXPECT_EQ(restored->clock().remaining_ms(1, 34'000), 5000);
 }
 
-// An agent that holds a card another seat cannot identify reports its own knowledge: other
-// seats see only that a report exists until the game is over.
+// Other seats see only a concealed report's presence until finish.
 TEST(MatchHost, ConcealedAgentReportsAreWithheldFromOtherSeats) {
     Match match(catalog(), host(), settings({agent("A"), human()}), 1'700'000'000'000ULL);
     match.start(0);
@@ -348,7 +337,6 @@ TEST(MatchHost, ConcealedAgentReportsAreWithheldFromOtherSeats) {
                 EXPECT_TRUE(search(Json::parse(match.archive_log(now))).find("secret"));
                 return;
             }
-            // Reserve blind whenever possible, so the agent soon holds a concealed card.
             const auto& choices = match.episode().legal_choices();
             const auto blind = std::find_if(choices.begin(), choices.end(), is_blind_reservation);
             const std::size_t index = blind == choices.end() ? 0 : static_cast<std::size_t>(blind - choices.begin());
@@ -368,7 +356,7 @@ TEST(MatchHost, ArchiveCountsOrdinaryAgentResultsAgainstHumans) {
     match.start(0);
     static_cast<void>(match.state(0, std::nullopt, 5000));
     const Json summary = log_summary(Json::parse(match.archive_log(5000)), "test-match-log");
-    EXPECT_FALSE(summary.at("ordinary").as_bool("ordinary"));  // a timeout is not ordinary
+    EXPECT_FALSE(summary.at("ordinary").as_bool("ordinary"));
     EXPECT_THROW(log_summary(Json::parse(match.archive_log(5000)), "other"), std::invalid_argument);
     Json ordinary = summary;
     ordinary.set("ordinary", Json(true));

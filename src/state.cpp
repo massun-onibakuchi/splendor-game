@@ -68,7 +68,7 @@ unsigned detail::nonempty_decks(const State& state, const Catalog& catalog) {
     for_each_unknown_reserve(state, [&](std::size_t tier) { ++hidden[tier]; });
     for (std::uint8_t t = 0; t < kTierCount; ++t) {
         const CardSet unknown = state.unknown_card_ids & catalog.card_ids_for_tier(t + 1);
-        // Count only when a concealed identity could account for all remaining cards.
+        // Count only if hidden reserves could exhaust the tier.
         const bool nonempty = hidden[t] == 0 ? !unknown.empty() : unknown.size() > hidden[t];
         mask |= static_cast<unsigned>(nonempty) << t;
     }
@@ -166,7 +166,6 @@ ValidationResult validate_state(
     }
 
     CardSet seen_cards = state.unknown_card_ids;
-    // Why a card cannot join the state, or null when it is known and not yet seen.
     auto add_card = [&](const std::uint16_t id) -> const char* {
         if (id >= kCardCount) return " card id is unknown";
         if (seen_cards.contains(id)) return " card id is duplicated";
@@ -192,7 +191,6 @@ ValidationResult validate_state(
 
     std::size_t purchased_count = 0;
     std::size_t claimed_nobles = 0;
-    // Concealed reserves without an identity, per tier: their cards are in the unknown set.
     std::array<std::size_t, kTierCount> concealed_counts{};
     for (std::size_t seat = 0; seat < seats; ++seat) {
         const PlayerState& player = state.players[seat];

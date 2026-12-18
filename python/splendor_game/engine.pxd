@@ -1,6 +1,4 @@
-# Native declarations for downstream extensions: `cimport` these to read an `Episode`'s or
-# `Clock`'s native object directly, without converting game values to Python objects.
-# Link the same shared `splendor_game` library (`splendor_game.NATIVE_PREFIX`).
+# Downstream native views: link the shared library at splendor_game.NATIVE_PREFIX.
 from libcpp.string cimport string
 from libcpp.vector cimport vector
 from libcpp.optional cimport optional
@@ -51,14 +49,13 @@ cdef extern from "splendor/episode.hpp" namespace "splendor":
         bint is_terminal()
         void select(size_t) except +
 
-# A validated native time control: `kind` `turn` or `bank`, one allowance per seat.
+# One allowance per seat; kind is turn or bank.
 cdef TimeControl time_control(str kind, allowance_ms, forfeit_on_timeout=*) except *
 
 cdef class Catalog:
     cdef NativeCatalog* _catalog
 
-# An `Episode` or `Clock` owns its native object, or views one that `_owner` keeps alive.
-# Read-only views are what an agent receives of a host's episode and clock.
+# Borrowed agent views are read-only; _owner keeps native objects alive.
 cdef class Episode:
     cdef NativeTurnEpisode* _episode
     cdef readonly Catalog catalog

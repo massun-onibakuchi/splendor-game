@@ -17,8 +17,7 @@
 namespace splendor {
 namespace {
 
-// RFC 8785 string bytes of a seed domain; a domain may carry no control character beyond
-// those with short escapes.
+// Canonical domain bytes; only short control escapes supported.
 void append_domain(std::string& out, const std::string_view domain) {
     if (std::any_of(domain.begin(), domain.end(), [](const char ch) {
             const auto byte = static_cast<unsigned char>(ch);
@@ -29,7 +28,6 @@ void append_domain(std::string& out, const std::string_view domain) {
     append_quoted(out, domain);
 }
 
-// A decimal string needs no escaping.
 void append_quoted_decimal(std::string& out, const std::uint64_t value) {
     std::array<char, std::numeric_limits<std::uint64_t>::digits10 + 1> digits;
     const auto result = std::to_chars(digits.data(), digits.data() + digits.size(), value);
@@ -38,8 +36,7 @@ void append_quoted_decimal(std::string& out, const std::uint64_t value) {
     out.push_back('"');
 }
 
-// The fixed opening of every preimage: the contract (the configured domain-separation
-// tag, which needs no escaping), then the coordinate list.
+// Shared preimage prefix: contract, then coordinates.
 constexpr std::string_view kPreimageOpen = "{\"contract\":\"";
 constexpr std::string_view kPreimageClose = "\",\"coordinates\":[";
 constexpr auto kPreimagePrefixBytes = [] {
@@ -51,7 +48,6 @@ constexpr auto kPreimagePrefixBytes = [] {
 }();
 constexpr std::string_view kPreimagePrefix(kPreimagePrefixBytes.data(), kPreimagePrefixBytes.size());
 
-// The RFC 8785 bytes of the seed-derivation object, written over `out`.
 void write_seed_preimage(
     std::string& out,
     const std::uint64_t root,
@@ -69,8 +65,7 @@ void write_seed_preimage(
     out.push_back('}');
 }
 
-// Fast stack formatter for common unescaped domains and short coordinate lists.
-// Returns 0 if the domain needs escaping or the preimage exceeds `capacity`.
+// Stack formatter returns zero on escapes or overflow.
 std::size_t format_fast_preimage(
     char* const out,
     const std::size_t capacity,
@@ -106,18 +101,14 @@ std::size_t format_fast_preimage(
     return static_cast<std::size_t>(ptr - out);
 }
 
-// The shortest preimage -- no coordinates, a one-byte domain, root 0 -- still fills the
-// first block, and the bytes completing it fit one word.
+// Even the shortest preimage fills block one; its variable suffix fits one word.
 static_assert(
     kPreimagePrefix.size() + std::string_view("],\"domain\":\"x\",\"root\":\"0\"}").size()
     >= Sha256::kBlockSize);
 static_assert(kPreimagePrefix.size() < Sha256::kBlockSize
               && Sha256::kBlockSize - kPreimagePrefix.size() <= sizeof(std::uint64_t));
 
-// The SHA-256 state after a preimage's first block, keyed by the bytes that complete the
-// block. Bulk derivations repeat their leading coordinate (an epoch, a ply) or carry none,
-// so most compress one block fewer. One cache per thread; an entry holds its whole key, so
-// a collision only recomputes.
+// Thread-local first-block cache keyed by its variable bytes. Collisions only recompute.
 class FirstBlockStates {
 public:
     const Sha256::Digest& of(const std::string_view preimage) {

@@ -41,8 +41,7 @@ std::vector<TurnChoice> choices_of(const Decision& decision, const Catalog& cata
     return splendor::decision_choices(decision, kMaxGamePlies, catalog);
 }
 
-// The turn start at `plies` completed turns of a game that prefers `preferred` at every
-// MAIN and takes the first cleanup, its draws made by the episode law.
+// Advance by preferring a primary family and taking the first cleanup.
 State advanced_state(
     const Catalog& catalog,
     const std::uint64_t setup_seed,
@@ -64,7 +63,6 @@ State advanced_state(
     return decision.state;
 }
 
-// Ten held tokens and gold in the bank: a visible reserve overflows by its gold.
 State ten_token_reserve_state(const Catalog& catalog) {
     State root = splendor::initial_state(catalog, 2, kMaxGamePlies, 5);
     splendor::PlayerState& actor = root.players[root.current_player];
@@ -75,8 +73,7 @@ State ten_token_reserve_state(const Catalog& catalog) {
     return root;
 }
 
-// The actor already meets the first `eligible` visible nobles; the third noble
-// is the opponent's. `purchased` deck cards leave the inventory to conserve cards.
+// Purchased cards leave inventory; the third noble belongs to the opponent.
 State noble_ready_root(
     const Catalog& catalog, const std::size_t eligible, const std::uint64_t setup_seed = 5) {
     State root = splendor::initial_state(catalog, 2, kMaxGamePlies, setup_seed);
@@ -107,11 +104,7 @@ TurnChoice find_main(
     return *found;
 }
 
-// Every MAIN choice of the turn start `state`, under every lawful draw and every cleanup
-// that follows, completes its turn: the cleanup support is known before the draw, an
-// exposed CLEANUP is the same actor's valid decision offering exactly that support, each
-// successor is a valid turn start or terminal, and terminal facts never read the draw.
-// Returns the number of (choice, draw, cleanup) turns completed.
+// Exhaust every choice/draw/cleanup; validate exposed support, successors and draw-independent terminal facts.
 std::size_t expect_complete_turns(const State& state, const Catalog& catalog) {
     const Decision root = main_decision(state);
     std::size_t completed = 0;
@@ -122,7 +115,7 @@ std::size_t expect_complete_turns(const State& state, const Catalog& catalog) {
         std::vector<std::optional<std::uint16_t>> draws(
             outcome.outcome_card_ids.begin(), outcome.outcome_card_ids.end());
         if (draws.empty()) draws.emplace_back(std::nullopt);
-        // The terminal facts of each cleanup under the first draw; every draw must agree.
+        // First draw is the terminal-facts oracle for all others.
         std::vector<std::optional<splendor::TerminalFacts>> endings;
         for (const auto card : draws) {
             const TurnStep step = splendor::resolve_main(outcome, card, kMaxGamePlies, catalog);
@@ -195,8 +188,7 @@ TEST(StagedTurn, ReserveCommitsItsGoldAndReturnsAfterTheRefill) {
         const TurnStep step = splendor::resolve_main(outcome, card, kMaxGamePlies, catalog);
         ASSERT_EQ(step.decision.phase, DecisionPhase::Cleanup);
         const State& cleanup = step.decision.state;
-        // The actual refill: the card is on the market and out of the inventory together,
-        // and the unclipped eleven-token holding awaits its return.
+        // Refill moves the card atomically; return has not happened yet.
         EXPECT_EQ(splendor::token_count(cleanup.players[state.current_player]), 11U);
         EXPECT_EQ(
             cleanup.market_card_ids[splendor::detail::market_index(outcome.draw->tier, outcome.draw->slot)],
@@ -217,8 +209,7 @@ TEST(StagedTurn, ReserveCommitsItsGoldAndReturnsAfterTheRefill) {
     }
     EXPECT_EQ(decks.size(), outcome.outcome_card_ids.size());
 
-    // Without gold in the bank the same family commits no token and owes no return, so
-    // the turn completes once the refill is drawn.
+    // No bank gold means no overflow cleanup.
     State no_gold = state;
     no_gold.players[1 - no_gold.current_player].tokens[kGoldIndex] = no_gold.bank_tokens[kGoldIndex];
     no_gold.bank_tokens[kGoldIndex] = 0;
@@ -233,8 +224,7 @@ TEST(StagedTurn, ReserveCommitsItsGoldAndReturnsAfterTheRefill) {
     EXPECT_NE(next.decision.state.current_player, state.current_player);
 }
 
-// Mid-turn only the actor may hold more than ten tokens: every other seat ended its turn
-// within the limit, which the sure-win proof's purchase releases rely on.
+// Only actor overflow is legal (sure-win purchase-release premise).
 TEST(StagedTurn, OnlyTheActorMayExceedTheHoldLimitMidTurn) {
     const Catalog catalog = load_catalog();
     const Decision root = main_decision(ten_token_reserve_state(catalog));
@@ -264,7 +254,6 @@ TEST(StagedTurn, SuppliedCleanupsCountAndOrderMultiTokenReturns) {
         const auto choices = choices_of(decision, catalog);
         const auto support = splendor::detail::cleanup_support(state, catalog);
         EXPECT_EQ(choices.size(), support.count);
-        // Every colour can return two; only gold can return three.
         EXPECT_EQ(choices.size(), extra == 1 ? 6U : extra == 2 ? 21U : 51U);
         splendor::ActionSpace space;
         splendor::write_action_space(choices, space);
@@ -278,11 +267,7 @@ TEST(StagedTurn, SuppliedCleanupsCountAndOrderMultiTokenReturns) {
     }
 }
 
-// Takes are their gain/give normal form: on every hand and bank pattern token conservation
-// allows at two players (each gem pile empty, one to three, or four or more), the take
-// choices are exactly the net deltas of an official take followed by any complete return,
-// each once, with the gain and the return in different colours (a smaller gain only when
-// the hand ends at ten). The maxima are the action tree's documented bounds.
+// Exhaust reachable two-seat bank/hand patterns against official take-then-return net deltas.
 TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
     using splendor::detail::TokenCounts;
     using splendor::detail::TokenDelta;
@@ -314,7 +299,6 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
             actor.tokens[c] = static_cast<std::uint8_t>(hand[c]);
             held += hand[c];
         }
-        // Each gem pile is empty, holds one to three, or four or more, as the hand allows.
         std::array<int, splendor::kGemColorCount> pile{};
         const std::function<void(std::size_t)> banks = [&](const std::size_t gem) {
             if (gem < splendor::kGemColorCount) {
@@ -375,27 +359,21 @@ TEST(StagedTurn, TakesAreTheGainGiveNormalFormOfOfficialTraces) {
     EXPECT_EQ(most_returns, 15U);
 }
 
-// The action tree: a take's intent is its gain (the positive part of its normal-form
-// delta) and its returns the parameters; a purchase's intent is its card over every legal
-// payment; a reservation is its own intent. Intents are numbered contiguously by first
-// appearance and never span families. The null move is the take of the empty gain, legal
-// at ten held tokens. A CLEANUP decision is one family whose every choice is its own intent.
+// Verify first-appearance intents, gain/return and card/payment grouping, null, and flat CLEANUP.
 TEST(StagedTurn, ActionTreeGroupsGainsAndPurchasesByIntent) {
     using splendor::ActionFamily;
     using splendor::ActionNode;
     const Catalog catalog = load_catalog();
     State state = splendor::initial_state(catalog, 2, kMaxGamePlies, 5);
     splendor::PlayerState& actor = state.players[state.current_player];
-    // Ten tokens, three of them gold: smaller gains, the null and gold substitutions.
+    // Ten held, three gold: partial gains, null and substitutions.
     for (std::size_t color = 0; color < splendor::kTokenColorCount; ++color) {
         const std::uint8_t taken = color == kGoldIndex ? 3 : (color < 2 ? 2 : 1);
         actor.tokens[color] += taken;
         state.bank_tokens[color] -= taken;
     }
     const std::vector<TurnChoice> mains = choices_of(main_decision(state), catalog);
-    // A policy selects one gain or target, then only its legal gives. Each
-    // completed path must reconstruct exactly the original leaf, in particular
-    // for non-contiguous payments and gains with several different returns.
+    // Factor paths must reconstruct every leaf, even with interleaved payments or returns.
     using splendor::ActionKind;
     using splendor::kNoAction;
     splendor::ActionSpace space;
@@ -499,7 +477,6 @@ TEST(StagedTurn, ActionTreeGroupsGainsAndPurchasesByIntent) {
     ASSERT_GE(multi_payment_cards, 1U) << "fixture offers no multi-payment purchase";
     EXPECT_EQ(std::count(space.parent.begin(), space.parent.end(), kNoAction), next);
 
-    // A joint cleanup (returns × nobles): one family, every choice its own intent.
     State overflow = noble_ready_root(catalog, 2);
     for (std::size_t color = 0; color < splendor::kGemColorCount; ++color) {
         overflow.players[overflow.current_player].tokens[color] = 2;
@@ -549,7 +526,7 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
     const TurnChoice full = find_main(
         choices_of(main_decision(base), catalog), PrimaryFamily::ReserveVisible, tier_one);
     for (const std::size_t kept : {1U, 0U}) {
-        // One tier-one card is in a concealed reserve; the rest beyond `kept` were bought.
+        // Deck remainder excludes one hidden reserve and purchased cards.
         State state = base;
         std::vector<std::uint16_t> tier_one_deck;
         for (const std::uint16_t id : state.unknown_card_ids) {
@@ -563,7 +540,7 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
         opponent.reserves[0] = splendor::Reserve{1, tier_one_deck.front(), true};
         opponent.purchased_cards = static_cast<std::uint8_t>(removed - 1);
         opponent.bonuses[0] = opponent.purchased_cards;
-        // From the actor's view this concealed card is unknown but cannot be drawn.
+        // Unknown in this view does not mean physically drawable.
         const auto view = main_decision(splendor::observe(state, state.current_player));
         const auto seen = choices_of(view, catalog);
         EXPECT_EQ(std::any_of(seen.begin(), seen.end(), [&](const TurnChoice& choice) {
@@ -576,7 +553,6 @@ TEST(StagedTurn, TierCardCountChangesTheDrawNotThePrimary) {
         const MainOutcome outcome = splendor::apply_main(root, reserve, kMaxGamePlies, catalog);
         EXPECT_EQ(outcome.outcome_card_ids.size(), kept);
         EXPECT_EQ(outcome.awaiting_draw(), kept != 0);
-        // The one-card and the empty tier still leave the return discretionary.
         EXPECT_EQ(outcome.cleanup_count, splendor::kTokenColorCount);
         const std::optional<std::uint16_t> draw =
             kept ? std::optional<std::uint16_t>(outcome.outcome_card_ids.front()) : std::nullopt;
@@ -593,7 +569,7 @@ TEST(StagedTurn, MainExposesTheEligibleNobleSetAtEveryCardinality) {
         const State state = noble_ready_root(catalog, eligible);
         const Decision root = main_decision(state);
         const std::vector<TurnChoice> mains = choices_of(root, catalog);
-        // Carried-over eligibility: TAKE and RESERVE are not noble-free.
+        // Carryover eligibility survives TAKE and RESERVE.
         for (const PrimaryFamily family :
              {PrimaryFamily::Take, PrimaryFamily::ReserveVisible}) {
             const TurnChoice& main = find_main(mains, family);
@@ -622,19 +598,16 @@ TEST(StagedTurn, JointCleanupIsTheProductOfReturnsAndNobles) {
     for (const TurnChoice& cleanup : cleanups) nobles.insert(cleanup.noble_slot());
     EXPECT_EQ(nobles.size(), 2U);
     EXPECT_FALSE(nobles.contains(std::nullopt));
-    // Return first, then the noble: one completed turn claims exactly one noble.
     const TurnStep done = splendor::apply_cleanup(step.decision, cleanups.back(), kMaxGamePlies, catalog);
     EXPECT_EQ(done.decision.state.players[state.current_player].noble_count, 1U);
     EXPECT_EQ(splendor::token_count(done.decision.state.players[state.current_player]), 10U);
     EXPECT_GT(expect_complete_turns(state, catalog), 0U);
 }
 
-// Every gem is held, all three reserves are full and nothing is affordable, so the
-// only primary is the forced pass; two carried-over nobles still leave a discretionary
-// cleanup, which an episode exposes after playing the pass automatically.
+// Exhaust all primaries except pass; two nobles leave cleanup discretionary.
 TEST(StagedTurn, ForcedMainIsFollowedByADiscretionaryCleanup) {
     const Catalog catalog = load_catalog();
-    // A setup whose decks keep an unaffordable card of every tier for the swaps below.
+    // Keep one unaffordable card per tier for swaps.
     State state = noble_ready_root(catalog, 2, 1);
     splendor::PlayerState& actor = state.players[state.current_player];
     splendor::PlayerState& opponent = state.players[1 - state.current_player];
@@ -704,14 +677,12 @@ TEST(StagedTurn, ForeignAndStaleChoicesAreRejected) {
     const TurnStep step = splendor::resolve_main(
         outcome, outcome.outcome_card_ids.front(), kMaxGamePlies, catalog);
     const std::vector<TurnChoice> cleanups = choices_of(step.decision, catalog);
-    // Keys of another phase, a cleanup applied at MAIN, a primary applied at CLEANUP.
     EXPECT_THROW(splendor::find_choice(mains, splendor::choice_key(cleanups.front())), std::invalid_argument);
     EXPECT_THROW(splendor::find_choice(cleanups, splendor::choice_key(take)), std::invalid_argument);
     EXPECT_THROW(
         splendor::apply_main(root, cleanups.front(), kMaxGamePlies, catalog), std::invalid_argument);
     EXPECT_THROW(
         splendor::apply_cleanup(step.decision, take, kMaxGamePlies, catalog), std::invalid_argument);
-    // A draw from another tier, a missing draw, and a draw where none is owed.
     std::uint16_t foreign = 0;
     for (const std::uint16_t id : state.unknown_card_ids) {
         if (catalog.card(id).tier != outcome.draw->tier) foreign = id;
@@ -723,14 +694,11 @@ TEST(StagedTurn, ForeignAndStaleChoicesAreRejected) {
     EXPECT_THROW(
         splendor::resolve_main(taken, outcome.outcome_card_ids.front(), kMaxGamePlies, catalog),
         std::invalid_argument);
-    // A CLEANUP decision owes no draw and offers a real choice.
     EXPECT_FALSE(splendor::validate_decision(Decision{outcome.state, DecisionPhase::Cleanup}, kMaxGamePlies, catalog));
     EXPECT_FALSE(splendor::validate_decision(Decision{state, DecisionPhase::Cleanup}, kMaxGamePlies, catalog));
 }
 
-// The closing seat's turn after the target was reached ends the game; the noble
-// choice still moves prestige, so the turn exposes it after the refill and only the
-// chosen cleanup adjudicates the game.
+// Even on a closing turn, the discretionary noble changes final prestige after refill.
 TEST(StagedTurn, EndingTurnKeepsItsDiscretionaryCleanup) {
     const Catalog catalog = load_catalog();
     State state = noble_ready_root(catalog, 2);
@@ -754,7 +722,6 @@ TEST(StagedTurn, EndingTurnKeepsItsDiscretionaryCleanup) {
         ASSERT_TRUE(ended.terminal.has_value());
         EXPECT_EQ(ended.terminal->reason, splendor::TerminalReason::TargetScoreEqualTurns);
     }
-    // A forced ending turn is adjudicated without drawing its refill.
     const TurnChoice& take = find_main(choices_of(root, catalog), PrimaryFamily::Take);
     State lone = state;
     lone.noble_ids[1].reset();
@@ -768,9 +735,7 @@ TEST(StagedTurn, EndingTurnKeepsItsDiscretionaryCleanup) {
     EXPECT_GT(expect_complete_turns(state, catalog), 0U);
 }
 
-// A closing seat's blind reservation whose only cleanup ends the game still draws its
-// card: the final world names it, so the owner can observe the final board, while a
-// public refill of an ending turn stays undrawn. Both the equal-turn ending and the cap.
+// Ending blind draws still resolve at either equal turns or the cap; public refills do not.
 TEST(StagedTurn, EndingBlindReservationStillDrawsForItsOwner) {
     const Catalog catalog = load_catalog();
     State closing = splendor::initial_state(catalog, 2, kMaxGamePlies, 11);
@@ -802,12 +767,10 @@ TEST(StagedTurn, EndingBlindReservationStillDrawsForItsOwner) {
         EXPECT_EQ(
             *final_state.players[owner].reserves[outcome.draw->slot],
             (splendor::Reserve{outcome.draw->tier, card, true}));
-        // Both seats observe the final board; the owner alone sees the card.
         EXPECT_EQ(splendor::observe(final_state, owner).players[owner].reserves[0]->card_id, card);
         const State other = splendor::observe(final_state, static_cast<std::uint8_t>(1 - owner));
         EXPECT_FALSE(other.players[owner].reserves[0]->card_id.has_value());
 
-        // The ending turn's public refill is not drawn.
         const TurnChoice& visible = find_main(mains, PrimaryFamily::ReserveVisible);
         const MainOutcome refill = splendor::apply_main(root, visible, plies, catalog);
         ASSERT_TRUE(refill.terminal.has_value());
@@ -815,7 +778,6 @@ TEST(StagedTurn, EndingBlindReservationStillDrawsForItsOwner) {
         EXPECT_TRUE(splendor::omniscient(refill.state));
     }
 
-    // The environment draws it too: the episode's final state is complete.
     Decision decision = main_decision(closing);
     const TurnChoice& blind = find_main(choices_of(decision, catalog), PrimaryFamily::ReserveBlind);
     const auto terminal = splendor::detail::play_choice(
@@ -825,8 +787,7 @@ TEST(StagedTurn, EndingBlindReservationStillDrawsForItsOwner) {
     EXPECT_TRUE(splendor::knows_own_reserves(decision.state, closing.current_player));
 }
 
-// Whole games through the staged turn to their end: every decision is valid, every
-// choice is legal, and every turn of every turn start completes to a valid successor.
+// Validate every decision and successor through whole games.
 TEST(StagedTurn, WholeGamesPlayToTerminalThroughStagedDecisions) {
     const Catalog catalog = load_catalog();
     std::size_t target_endings = 0;
@@ -844,13 +805,11 @@ TEST(StagedTurn, WholeGamesPlayToTerminalThroughStagedDecisions) {
             }
             const std::vector<TurnChoice> choices = choices_of(decision, catalog);
             ASSERT_FALSE(choices.empty());
-            // Generation orders choices without formatting keys; the published keys
-            // must still be strictly ascending bytes.
+            // Native ordering must match published key bytes.
             for (std::size_t row = 1; row < choices.size(); ++row) {
                 EXPECT_LT(splendor::choice_key(choices[row - 1]), splendor::choice_key(choices[row]));
             }
-            // Prefer the most expensive purchase so games reach the target, then a blind
-            // reservation so games draw privately and clean up after the reveal.
+            // Prefer expensive buys, then blind reserves, to exercise finishing and private draws.
             const auto chosen = std::max_element(
                 choices.begin(), choices.end(), [&](const TurnChoice& lhs, const TurnChoice& rhs) {
                     const auto score = [&](const TurnChoice& choice) {
@@ -866,9 +825,7 @@ TEST(StagedTurn, WholeGamesPlayToTerminalThroughStagedDecisions) {
             terminal = splendor::detail::play_choice(decision, *chosen, seeds, kMaxGamePlies, catalog);
         }
         ASSERT_TRUE(terminal.has_value());
-        // Transitions do not rescan their outputs; the games check every decision above
-        // and the final state here, an intermediate one when the ending turn left its
-        // refill undrawn.
+        // An undrawn final refill leaves an intermediate state.
         const splendor::ValidationResult final_state = splendor::validate_state(
             decision.state, kMaxGamePlies, catalog, false, splendor::StateBoundary::Intermediate);
         EXPECT_TRUE(final_state) << final_state.message;
@@ -878,9 +835,7 @@ TEST(StagedTurn, WholeGamesPlayToTerminalThroughStagedDecisions) {
     EXPECT_GT(cleanup_decisions, 0U);
 }
 
-// A blind reservation owes a draw from the tier's unknown cards, each equiprobable;
-// the drawn card reaches the owner's slot concealed, the owner sees it before the
-// cleanup and any other seat sees only the tier, with the card still unknown to it.
+// Blind draws are uniform over unknowns and reveal only to the owner before cleanup.
 TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
     const Catalog catalog = load_catalog();
     const State state = ten_token_reserve_state(catalog);
@@ -897,7 +852,6 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
         ASSERT_TRUE(outcome.awaiting_draw());
         EXPECT_EQ(outcome.draw->kind, splendor::DrawKind::BlindReserve);
         EXPECT_EQ(outcome.draw->tier, tier);
-        // The law: exactly the tier's unknown cards, as the complete state knows them.
         std::vector<std::uint16_t> expected;
         for (const std::uint16_t card : state.unknown_card_ids) {
             if (catalog.card(card).tier == tier) expected.push_back(card);
@@ -905,7 +859,6 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
         EXPECT_TRUE(std::ranges::equal(outcome.outcome_card_ids, expected));
         EXPECT_EQ(expected.size(), splendor::tier_counts(state, catalog).deck[tier - 1]);
         EXPECT_EQ(outcome.cleanup_count, splendor::kTokenColorCount) << "the gold overflows";
-        // Before the draw the owed slot holds the tier and no identity.
         const splendor::PlayerState& pending = outcome.state.players[owner];
         ASSERT_TRUE(pending.reserves[outcome.draw->slot].has_value());
         EXPECT_FALSE(pending.reserves[outcome.draw->slot]->card_id.has_value());
@@ -923,8 +876,7 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
             std::find(drawn.unknown_card_ids.begin(), drawn.unknown_card_ids.end(), card),
             drawn.unknown_card_ids.end());
 
-        // The owner's cleanup decision carries the identity; every other seat's
-        // observation of the same decision keeps the card among its unknowns.
+        // Other seats keep the drawn identity among unknowns.
         const splendor::PlayerView own = splendor::observe_actor(step.decision);
         EXPECT_EQ(own.state().players[owner].reserves[outcome.draw->slot]->card_id, card);
         EXPECT_TRUE(splendor::knows_own_reserves(own.state(), owner));
@@ -936,14 +888,12 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
             other.unknown_card_ids.end());
         EXPECT_EQ(other.unknown_card_ids.size(), state.unknown_card_ids.size());
         EXPECT_FALSE(splendor::omniscient(other));
-        // The owner's cleanup choices are the six returns, legal under its own view.
         const std::vector<TurnChoice> cleanups = choices_of(step.decision, catalog);
         EXPECT_EQ(cleanups.size(), splendor::kTokenColorCount);
         EXPECT_TRUE(splendor::validate_decision(step.decision, kMaxGamePlies, catalog));
     }
 
-    // A seat's own view draws from its marginal law: the opponent's concealed card is a
-    // possible outcome of the actor's blind draw, while the actor's own concealed card is not.
+    // The marginal law includes others' hidden cards but not the actor's.
     State world = state;
     const std::uint8_t other = static_cast<std::uint8_t>(1 - owner);
     const std::uint16_t theirs = world.unknown_card_ids.front();
@@ -964,14 +914,12 @@ TEST(StagedTurn, BlindReserveDrawsPrivatelyAndRevealsToItsOwnerOnly) {
         law.size(), splendor::tier_counts(world, catalog).deck[catalog.card(theirs).tier - 1] + 1);
 }
 
-// Two worlds differing only in a card another seat conceals are one and the same to the
-// seat that cannot see it: its observation and its legal choices agree.
+// Hidden-only changes preserve the uninformed seat's view and choices.
 TEST(StagedTurn, HiddenWorldSwapLeavesTheOtherSeatsDecisionUnchanged) {
     const Catalog catalog = load_catalog();
     State left = advanced_state(catalog, 23, 6, PrimaryFamily::Take);
     const std::uint8_t actor = left.current_player;
     const std::uint8_t other = static_cast<std::uint8_t>(1 - actor);
-    // Same tier, two identities: the only difference between the worlds.
     const std::uint16_t first = left.unknown_card_ids[0];
     const auto same_tier = std::find_if(
         std::next(left.unknown_card_ids.begin()), left.unknown_card_ids.end(),
@@ -996,11 +944,9 @@ TEST(StagedTurn, HiddenWorldSwapLeavesTheOtherSeatsDecisionUnchanged) {
     for (std::size_t row = 0; row < left_choices.size(); ++row) {
         EXPECT_EQ(left_choices[row], right_choices[row]);
     }
-    // The concealing seat's own views differ, by exactly that card.
     EXPECT_NE(splendor::observe(left, other), splendor::observe(right, other));
 
-    // Drivers apply choices generated from the actor's view to the complete world, so
-    // the two choice sets agree, for the seat that conceals and for the seat that cannot see.
+    // Actor-view choices must match complete-world choices.
     for (State world : {left, right}) {
         for (const std::uint8_t seat : {actor, other}) {
             world.current_player = seat;
@@ -1017,8 +963,7 @@ TEST(StagedTurn, HiddenWorldSwapLeavesTheOtherSeatsDecisionUnchanged) {
     }
 }
 
-// `reveal` keeps the other seat's concealed identity: the world is the critic's view. A
-// view of a decision whose knowledge is not omniscient cannot be revealed.
+// Reveal retains identities only from omniscient decisions.
 TEST(StagedTurn, RevealKeepsTheWorldAndRefusesAProjection) {
     const Catalog catalog = load_catalog();
     State left = advanced_state(catalog, 23, 6, PrimaryFamily::Take);
@@ -1038,7 +983,6 @@ TEST(StagedTurn, RevealKeepsTheWorldAndRefusesAProjection) {
         choices_of(seen.decision(), catalog), choices_of(revealed.decision(), catalog))
         << "the decision is still the actor's";
 
-    // A projected decision has lost knowledge that `reveal` cannot manufacture.
     const Decision projected{splendor::observe(left, actor), DecisionPhase::Main};
     EXPECT_THROW(splendor::reveal(projected), std::invalid_argument);
     EXPECT_THROW(splendor::reveal(Decision{projected}), std::invalid_argument);

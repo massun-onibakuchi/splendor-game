@@ -1,8 +1,4 @@
-"""The match API over seats of any kind: a human and an agent alternate and the log
-restarts exactly; agents play each other to the end and a finished game analyzes review;
-an agent that only decides needs no reports; humans share a board from their own
-perspectives; a spent bank loses on time; archives count agents against humans; the board
-is served only from its own directory, to its own origin."""
+"""Exercise live play, replay, archives and loopback boundaries."""
 
 from __future__ import annotations
 
@@ -62,7 +58,7 @@ def _until(predicate, url: str, query: str = "", timeout: float = 60) -> dict:
 
 
 def _paused_game(url: str, time_control: dict) -> dict:
-    """An unfinished human-versus-agent game of three human decisions, paused and exported."""
+    """Pause and export after three human decisions."""
     match = _new_match(url, [HUMAN, _agent(url)], time_control)
     for _ in range(3):
         state = _until(lambda state: state["choices"], url, f"?match={match}")
@@ -89,8 +85,7 @@ def test_an_agent_answers_each_human_move_with_its_reported_search(
         assert len(moves) == 3
         for step in moves:
             assert step["search"]["kind"] == "move" and step["search"]["seat"] == 1
-    # The archive keeps every report whole; the human's export withholds the agent's
-    # reports made while it held a card the human could not identify.
+    # Archives keep reports that seat exports redact.
     for mine, theirs in zip(paused_log["steps"], archived["steps"], strict=True):
         if theirs["search"] is None:
             continue

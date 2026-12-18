@@ -1,4 +1,3 @@
-# Engine (CMake/CTest, benchmark smoke) and Python package (binding + play host) checks.
 name: ci
 
 on:
@@ -15,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Linux only: macOS runners cost ~10x, and macOS builds are exercised by local development.
+  # macOS builds are checked locally.
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

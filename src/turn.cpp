@@ -24,14 +24,12 @@ void require_valid(const ValidationResult& validation, const char* what) {
     if (!validation) throw std::logic_error(std::string(what) + ": " + validation.message);
 }
 
-// A noble already satisfied is eligible after any primary. Otherwise a single
-// purchased bonus can unlock it only if exactly one requirement is short by one.
+// One purchased bonus can unlock a noble only if exactly one gem is short by one.
 struct EligibleNobles {
     SlotMask current{};
     std::array<SlotMask, kGemColorCount> unlocked{};
 
     EligibleNobles(const State& state, const Catalog& catalog, const detail::PaymentBudget& budget) {
-        // A primary adds at most one bonus; often no noble in the catalog is in reach yet.
         if (state.players[state.current_player].purchased_cards + 1U < catalog.minimum_noble_bonuses()) return;
         for (std::size_t slot = 0; slot < state.noble_ids.size(); ++slot) {
             if (!state.noble_ids[slot]) continue;
@@ -45,9 +43,7 @@ struct EligibleNobles {
     }
 };
 
-// The source fields of a complete reservation offer never depend on card
-// identities. Construct the 8-byte rows in bulk; only the twelve targets depend on
-// the board. Empty tiers and individual market holes use the sparse path.
+// Bulk-build reservation rows; only target IDs vary. Holes use the sparse path.
 constexpr auto kFullReservations = [] {
     std::array<std::array<TurnChoice, kTierCount + kMarketSlotCount>, 2> offers{};
     for (unsigned gold = 0; gold < offers.size(); ++gold) {
@@ -66,8 +62,7 @@ constexpr auto kFullReservations = [] {
     return offers;
 }();
 
-// A purchase's family, seat and source coordinates depend only on its position.
-// Pre-encode those bits into one 64-bit word per (owner, pos).
+// Prepack purchase source fields by owner and position.
 constexpr auto kPurchaseSourceBits = [] {
     std::array<std::array<std::uint64_t, kMarketSlotCount>, kMaxPlayers + 1> sources{};
     for (unsigned owner = 0; owner < sources.size(); ++owner) {
@@ -85,8 +80,7 @@ constexpr auto kPurchaseSourceBits = [] {
     return sources;
 }();
 
-// Packs six low-nibble payment bytes (white in byte 0 .. gold in byte 5) into
-// the 24-bit nibble field starting at bit `TurnChoice::kPayloadShift`.
+// Pack six low nibbles, white first, at kPayloadShift.
 inline std::uint64_t pack_payment_nibbles(const std::uint64_t bytes) noexcept {
     const std::uint64_t pairs =
         ((bytes & 0x0f000f000f00ULL) >> 4) | (bytes & 0x000f000f000fULL);
@@ -171,8 +165,6 @@ void require_phase(const Decision& decision, const TurnChoice& choice, const Dec
     }
 }
 
-// Applies a cleanup's return and noble, then the end-of-turn adjudication with exactly
-// one actor transition.
 std::optional<TerminalFacts> finish_cleanup(
     State& state,
     const std::array<std::uint8_t, kTokenColorCount>& returned,
@@ -189,7 +181,6 @@ std::optional<TerminalFacts> finish_cleanup(
     return detail::finish_turn_state(state, max_game_plies);
 }
 
-// Applies the cleanup and completes the turn at its next stable MAIN decision.
 TurnStep complete_turn(
     State state,
     const std::array<std::uint8_t, kTokenColorCount>& returned,
@@ -203,9 +194,7 @@ TurnStep complete_turn(
     return step;
 }
 
-// Enumerate the multiset by its lowest remaining colour, highest index first.
-// This gives lexicographic count order, without permutations or a sort. Depth
-// is the excess (at most three); the usual no-return case emits immediately.
+// Visit colors high to low for lexicographic return counts, without sorting.
 using Return = std::array<std::uint8_t, kTokenColorCount>;
 
 template <typename Emit>
@@ -246,8 +235,7 @@ ValidationResult validate_decision(
     const State& state = decision.state;
     const auto validated = [&](const ValidationResult& result) {
         if (!result) return result;
-        // The actor always knows its own reserves: a decision offered to a seat whose
-        // reserve identities are missing has no authoritative choice set.
+        // Missing own reserve IDs invalidate the actor's choices.
         if (state.current_player < state.player_count && !knows_own_reserves(state, state.current_player)) {
             return invalid("the acting seat's reserve identities are unknown");
         }
@@ -262,7 +250,6 @@ ValidationResult validate_decision(
                 !validation) {
                 return validation;
             }
-            // The draw is resolved before any cleanup is chosen.
             if (const ValidationResult pending = detail::validate_resolved_draws(state, catalog);
                 !pending) {
                 return pending;
@@ -328,16 +315,14 @@ MainOutcome apply_main(
         outcome.draw = owed;
         outcome.outcome_card_ids = outcome.state.unknown_card_ids & catalog.card_ids_for_tier(owed->tier);
     }
-    // Returns read token counts and eligibility reads bonuses; no drawn card changes
-    // either, so the cleanup support is known before the draw.
+    // Draws change neither token counts nor noble eligibility.
     const detail::CleanupSupport cleanup = detail::cleanup_support(outcome.state, catalog);
     if (cleanup.count == 0) throw std::logic_error("a primary effect has no cleanup");
     outcome.cleanup_count = cleanup.count;
     outcome.forced_return = cleanup.forced_return;
     outcome.forced_noble = cleanup.forced_noble;
     if (cleanup.count == 1) {
-        // Only adjudicate early when this turn can actually end the game (ply cap, or
-        // closing seat with endgame already triggered or reachable via the forced noble).
+        // Early adjudication only near the ply cap or a possible closing-seat finish.
         const State& st = outcome.state;
         const bool may_terminate = st.game_ply + 1 >= max_game_plies
             || (closes_round(st)
@@ -366,7 +351,6 @@ MainOutcome apply_main(
 
 namespace {
 
-// `resolve_main` from the outcome's state, owned by the caller.
 TurnStep resolve_state(
     State state,
     const MainOutcome& outcome,
@@ -409,7 +393,7 @@ TurnStep resolve_main(
     const std::optional<std::uint16_t> drawn_card,
     const std::uint32_t max_game_plies,
     const Catalog& catalog) {
-    // The parameter takes the state before the body runs, which reads only the rest.
+    // State moves into the parameter before the body reads the other fields.
     return resolve_state(std::move(outcome.state), outcome, drawn_card, max_game_plies, catalog);
 }
 
@@ -493,7 +477,6 @@ void token_takes(const State& state, std::vector<TokenCounts>& takes) {
     }
     static_assert(kMaxTake == 3);
     if (available > kMaxTake) {
-        // Every three distinct available colours, in lexicographic index order.
         for (std::size_t first = 0; first < available; ++first) {
             for (std::size_t second = first + 1; second < available; ++second) {
                 for (std::size_t third = second + 1; third < available; ++third) {
@@ -506,7 +489,6 @@ void token_takes(const State& state, std::vector<TokenCounts>& takes) {
             }
         }
     } else if (available != 0) {
-        // Three or fewer available colours: the one take of each of them.
         TokenCounts take{};
         for (std::size_t index = 0; index < available; ++index) take[colors[index]] = 1;
         takes.push_back(take);

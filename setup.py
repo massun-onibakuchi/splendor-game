@@ -1,4 +1,4 @@
-"""Build the game binding against the one shared native game library it installs."""
+"""Build bindings against the installed shared library."""
 from pathlib import Path
 import hashlib
 import json
@@ -17,8 +17,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def macos_target() -> str:
-    """The interpreter's (or the environment's) deployment target, raised to 10.15: the
-    first macOS whose libc++ ships the `std::filesystem` the public API takes."""
+    """macOS 10.15 is the minimum for libc++ filesystem."""
     target = os.environ.get("MACOSX_DEPLOYMENT_TARGET") or sysconfig.get_config_var("MACOSX_DEPLOYMENT_TARGET")
     return target if tuple(map(int, target.split("."))) >= (10, 15) else "10.15"
 
@@ -27,8 +26,7 @@ MACOS_TARGET = macos_target() if sys.platform == "darwin" else None
 
 
 def build_native() -> Path:
-    """Configure, build and install the shared `splendor::game` library; returns the
-    install prefix. The build directory is keyed by the toolchain environment."""
+    """Install the native libraries; cache builds by toolchain."""
     import cmake
 
     toolchain = {name: os.environ.get(name, "") for name in (
@@ -45,7 +43,7 @@ def build_native() -> Path:
         f"-DCMAKE_CXX_FLAGS={toolchain['CPPFLAGS']} {toolchain['CXXFLAGS']}",
     ]
     if toolchain["SPLENDOR_GAME_SEED_NAMESPACE"]:
-        # A downstream's own seed-law tag (CMakeLists.txt, SPLENDOR_GAME_SEED_NAMESPACE).
+        # Preserve a downstream seed namespace.
         args.append(f"-DSPLENDOR_GAME_SEED_NAMESPACE={toolchain['SPLENDOR_GAME_SEED_NAMESPACE']}")
     if sys.platform == "darwin":
         archs = re.findall(r"-arch\s+(\S+)", toolchain["ARCHFLAGS"])
@@ -56,8 +54,7 @@ def build_native() -> Path:
     binary = str(Path(cmake.CMAKE_BIN_DIR) / "cmake")
     prefix = build / "install"
     subprocess.run([binary, *args], check=True)
-    # cmake reads CMAKE_BUILD_PARALLEL_LEVEL only when --parallel is absent; it bounds the
-    # build on a shared machine. A bare --parallel would let make spawn without limit.
+    # Omit --parallel so the environment bounds jobs.
     jobs = [] if os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") else ["--parallel", str(os.cpu_count() or 1)]
     subprocess.run([binary, "--build", str(build), *jobs], check=True)
     subprocess.run([binary, "--install", str(build), "--prefix", str(prefix)], check=True)
@@ -70,7 +67,7 @@ class GameBuildExt(build_ext):
         for ext in self.extensions:
             ext.include_dirs = [str(prefix / "include")]
             ext.library_dirs = [str(prefix / "lib")]
-        # Native sources are not visible to setuptools timestamp checks.
+        # Setuptools does not track native inputs.
         self.force = self.compiler.force = True
         super().build_extensions()
         shutil.copytree(prefix, Path(self.build_lib) / "splendor_game/_core", dirs_exist_ok=True)
@@ -84,7 +81,7 @@ class GameBuildExt(build_ext):
 
 
 def _extension(name: str, source: str, libraries: list[str], core: str) -> Extension:
-    # After the interpreter's own flags, so its older `-mmacosx-version-min` is overridden.
+    # Override the interpreter's earlier deployment target.
     macos = [f"-mmacosx-version-min={MACOS_TARGET}"] if MACOS_TARGET else []
     return Extension(
         name, [source], libraries=libraries,
@@ -96,10 +93,8 @@ def _extension(name: str, source: str, libraries: list[str], core: str) -> Exten
 
 setup(
     ext_modules=cythonize([
-        # Its board and result renderings are the play library's.
         _extension("splendor_game.engine", "python/splendor_game/engine.pyx",
                    ["splendor_play", "splendor_game"], "_core/lib"),
-        # The match host: the play library over the same shared game library.
         _extension("splendor_play._native", "python/splendor_play/_native.pyx",
                    ["splendor_play", "splendor_game"], "../splendor_game/_core/lib"),
     ], compiler_directives={"language_level": 3}, include_path=[str(ROOT / "python")]),

@@ -10,141 +10,64 @@ tags: [specs, game, play]
 
 ## Scope
 
-[`splendor::play::Match`](../../include/splendor/play/match.hpp) hosts one match between seats
-of any kind: humans, who submit validated keys, and agents, whose jobs the host runs.
-It owns turn order, clocks, submissions, pausing, the agents' job schedule, analysis
-visibility, the match log, its replay and archive listings, and renders every board the
-same way for every host language. Python
-([`splendor_play`](../../python/splendor_play/__init__.py)) and a WebAssembly build drive the
-same native host; each supplies only wall and monotonic time, runs scheduled jobs on its
-agents, persists logs and serves the board. No host keeps match logic of its own.
-
-`splendor_play` depends only on `splendor_game` and the standard library. A composer
-supplies the offered actors, their agents, the play conditions and the board's static
-files; the host does not know how an agent decides or what model it runs.
+[`splendor::play::Match`](../../include/splendor/play/match.hpp) owns match logic and
+rendering. Python and WebAssembly supply clocks, run jobs, persist logs and serve
+boards. Python depends only on `splendor_game` and the standard library.
 
 ## Seats and agents
 
-A match has two to four seats; seat 0 starts. A host offers matches of the seat counts it
-has rules for: each count's ply cap and the conditions its logs keep (a composer's search
-configuration, for example). The board's request names each seat: `{kind: "human"}` or
-`{kind: "agent", actor, ponder}`, where `actor` is an offered actor's name. An offered actor
-plays only its listed seat counts. The host resolves it to the actor's stable `identity`
-(game IDs carry it; archives group results by it) and logged summary. Each seat's name is
-unique within the match: a human is "Human" and an agent its actor's name, and a name several
-seats would share is numbered in seat order ("Human 1", "Human 2"; "A #1", "A #2"). Logs,
-exports and the board name seats by it.
+Two to four seats, starting at 0. Hosts offer rules/caps per count and actors with supported
+counts, stable archive identities and unique seat labels. The request and log schemas
+live with `Match`. [Agents](../../python/splendor_play/agents.py) warm before timing
+and receive read-only game and clock views.
 
-[agents.py](../../python/splendor_play/agents.py) owns the agent protocol: an agent warms
-before any clock runs, and each job hands it read-only views of the job's decision and the
-running clock. Reports are optional display and evidence, never commands.
-
-The native host schedules one job at a time and the host language runs it:
-
-- **Move:** the acting seat is an agent.
-- **Ponder:** a human decides and an agent seat pondering is next in turn order; a human's
-  commit records the latest pondered report with the move.
-- **Review:** a finished game's reviewed position, searched by its actor when that is an
-  agent, else by the first agent seat. Review is display-only, never logged or archived.
-
-Only the current job may publish or select; a stale job's work is discarded. Pause ends the
-job and discards its selection. The host
-adjudicates time before accepting any selection. Human submissions name the decision's
-revision and are validated keys; agents' selections are indexes of the current job's
-decision. Persisted keys remain validated inputs.
+One current job may publish/select: a move for the actor, a ponder for the next eligible
+agent during human play (latest report logged with the move), or display-only review
+by the reviewed actor or first agent. Pause cancels jobs and drops selections.
+Humans submit revision-bound keys; agents submit job-bound indexes. Validate before
+moving and adjudicate expiry first. Composition and undo remain client-local.
 
 ## Clocks
 
-The engine's [match clock and adjudicator](game-engine.md#match-clock-and-result) keep
-time. Settings map onto native per-seat policies:
-
-| Time control | Allowance | Out of time |
-| --- | --- | --- |
-| Fixed (`turn`) | One equal allowance per exposed decision, including discretionary CLEANUP | Human: flag or `timeout` loss, as chosen; agent: its timer ends its search |
-| Bank | One bank per seat for the game, no increment | Any seat: `timeout` loss |
-
-- New fixed-time games require equal `human_seconds` and `agent_seconds`. Restored
-  games retain the logged values. Both seat kinds get a fresh allowance on
-  discretionary CLEANUP, regardless of how much MAIN used. Forced steps take no
-  time. Elapsed times remain turn-cumulative. Neither pausing nor restarting refunds
-  time spent on the pending decision.
-- Pondering spends no bank. A timeout loses for the timed-out seat alone; every other seat
-  shares the win.
-- Closing or replacing a match adjudicates expiry at its stopped clock before archiving.
-  Restart never refunds the interrupted turn's archived time.
+[Native clock](game-engine.md#match-clock-and-result). Fixed time renews at each
+exposed decision; new games use equal allowances, restored games keep logged ones.
+Humans flag or forfeit; agent search uses its timer. Banks forfeit. Forced steps and
+pondering are free. Pausing or restarting never refunds cumulative use. Close and
+replacement adjudicate expiry before archiving.
 
 ## Perspective and hidden cards
 
-Every state, export and history snapshot is rendered for one seat's perspective: its
-observation of the board, never the world. The board chooses the perspective (by default
-the first human seat, else seat 0); several humans sharing one board each act from their
-own perspective. Legal choices are offered only to the acting human's perspective.
-
-- A report made by searching a decision whose actor held a card another seat could not
-  identify is that actor's knowledge: until the game is finished, every other perspective
-  sees only `{kind, seat, concealed: true}`, live and historical alike. Think time is the
-  accepted side channel. Completion reveals full reports; archives always retain them.
-- Analysis is hidden until completion unless enabled: hidden live searches, reports and
-  pondering are absent from state and exports, not merely visually concealed. Enabled
-  analysis marks a game with a human seat assisted.
+Render every board, snapshot and export for one seat (default first human, else 0).
+Only the acting human's perspective receives choices. Until finish, other seats see
+concealed reports only as `{kind, seat, concealed: true}`; think time is accepted.
+Disabled analysis is omitted from live state and exports; enabling it marks human
+games assisted. Archives retain full reports.
 
 ## Match
 
-User uint64 seed `s` derives setup/episode through `match-setup`/`match-episode`.
-Submissions name the current revision and a legal key; stale or illegal requests have no
-effect. Composition and undo stay client-local. Paused/finished review steps through
-snapshots, never rewinding the live game. The log numbers each chosen move by the review
-position it leads to (forced steps unnumbered), position 0 being the setup.
+Derive setup/episode from the uint64 seed via `match-setup`/`match-episode`.
+Review never rewinds play: setup is position 0; only chosen moves advance positions.
 
 ## Log `splendor-match-log-v1`
 
-JSON is authoritative; text is derived. The native host owns the schema; a composer
-persists its logs under its own contract name for it (`MatchHost::log_contract`), which
-restore and archive listings require. A log retains rules/catalog/safety limit, game and
-seat identities, UTC start, setup/episode seeds, the composer's logged conditions, time
-control and analysis conditions, pauses, ordered steps and result (`{reason, winners,
-final_prestige, purchased_cards, timed_out_seat}`). Each step binds ply, actor, phase,
-legal key, forced status, choice and draw trace; chosen steps add their turn's elapsed
-time, overtime and any search/ponder report (with its searching `seat`, the root `actor`
-and `concealed`). `pending_elapsed_ms` is the pending turn's cumulative use, null when the
-game is terminal.
-
-Replay from setup/episode seeds and non-forced keys regenerates forced steps and the final
-board. Native `TraceReplay` verifies persisted game facts as they are regenerated; then
-clock and report evidence is adopted. Choice descriptions, text, phase and history fields
-are regenerated; editing presentation cannot invalidate the game. Logs are operator
-evidence.
+JSON is authoritative under `MatchHost::log_contract`; text is derived. The native
+schema binds setup, conditions, steps and result; `pending_elapsed_ms` is cumulative
+or null at termination. Replay verifies regenerated game facts, not presentation;
+then adopt clock and report evidence.
 
 ## Archive and restart
 
-[`Archive`](../../python/splendor_play/archive.py) rewrites the full, unredacted log
-atomically at start and after each decision, pause, resume, finish or close, with board and
-clock aligned to the same pending decision. Never-started matches are absent. Listings come
-from the native summaries: each agent identity's record against human seats separates
-ordinary human/agent wins and draws from other finished and unfinished games; an identity
-seated more than once counts each game once, winning when any of its seats does and no
-human does. Games without a human seat are listed but not counted.
+Atomically persist full logs at start and each move, pause, resume, finish or close.
+Omit unstarted matches. Archive summaries separate ordinary human/agent results;
+count repeated identities once, winning only if one wins and no human does.
 
-Restart requires this log contract, the ply cap of the host's rules for the log's seat count
-and offered actors for every logged agent identity. It replays non-forced keys and requires
-exactly the logged steps (every
-field but clocks and reports) before adopting logged clocks and reports. A logged result
-must equal the replayed terminal result, or a `timeout` loss at the pending decision of a
-seat that can lose on time. An archived log is read only after the replaced match has
-closed. Unfinished matches restart paused, rebuilding completed turns from logged decisions
-and adopting the pending turn's use without charging its MAIN twice or letting it precede
-its last logged decision. Finished matches reopen for review. Mutations and replacement are
-serialized; the old search is closed and joined before its successor is created.
+Restart requires matching contract, cap and offered identities, exact replay, and a
+reproduced terminal or clock result. Restore pending time no earlier than the last
+decision. Unfinished games reopen paused; finished games reopen for review. Serialize
+replacement: close and join old work before reading archives or starting its successor.
 
 ## Server
 
-[server.py](../../python/splendor_play/server.py) is a loopback-only IPv4 service for the
-composer's board directory and the JSON API (`seat` selects a state's or export's
-perspective). It serves only that directory's own files of known types, `index.html` at
-`/`. It rejects a foreign Host, a present foreign Origin and non-JSON mutations: binding to
-localhost alone does not stop cross-origin mutation.
-
-## Seat counts
-
-Boards, logs, clocks, schedules and archives take their size from the seat list; nothing
-assumes two seats or one human.
+[IPv4 loopback](../../python/splendor_play/server.py) serves only allowlisted board
+files and the JSON API (`seat` sets perspective). Reject foreign Host/Origin and
+non-JSON mutations.

@@ -11,18 +11,14 @@
 
 namespace splendor {
 
-// One choice as it took effect, recorded before it applied. A forced cleanup is recorded
-// after its MAIN. `noble_ids` are the visible nobles at the choice's decision, which its
-// noble slots name. A blind draw's identity belongs only to its owner's observation,
-// never to this trace. Keys and renderings derive from the typed choice on demand.
+// Typed pre-choice trace; noble IDs resolve slots. Never records private draw identities.
 struct TurnTraceStep {
     TurnChoice choice;
     std::uint32_t game_ply{};
     std::uint8_t actor{};
     bool forced{};
     std::array<OptionalCardId, kMaxVisibleNobles> noble_ids{};
-    // A public refill: its tier-major market slot and the card placed there. An ending
-    // turn leaves its refill undrawn.
+    // Public refill only; ending turns skip it.
     OptionalSeatId refill_slot;
     OptionalCardId refill_card;
     OptionalSeatId blind_draw_tier;
@@ -30,15 +26,8 @@ struct TurnTraceStep {
 };
 static_assert(sizeof(TurnTraceStep) == 24);
 
-// A recorded game, independent of policies, runtimes and player kinds. Forced choices and
-// chance are resolved natively. The catalog is borrowed and must outlive the episode.
-// Agents receive view(seat), never world(): the latter is the host's omniscient state,
-// also available to a training-time critic. Views and legal-choice references expire at
-// the next selection. Batched producers use the typed turn/episode primitives without
-// recording a trace.
-//
-// History stores only the initial state and the 8-byte selected choices; `decided_view`
-// replays through a cached forward cursor on demand so recording costs no state copies.
+// Catalog outlives the episode. Views/references expire on selection; never give agents world().
+// History replays packed choices via a cached cursor, without recording state copies.
 class TurnEpisode {
 public:
     TurnEpisode(
@@ -56,7 +45,7 @@ public:
     std::uint8_t player_count() const noexcept { return decision_.state.player_count; }
     const Decision& world() const noexcept { return decision_; }
     PlayerView view(std::uint8_t observer) const { return splendor::observe(decision_, observer); }
-    // The pending decision's legal choices in choice order; empty once the game is over.
+    // Key order; empty at terminal.
     const std::vector<TurnChoice>& legal_choices() const noexcept { return choices_; }
     std::uint64_t decision_seed() const;
 
@@ -64,21 +53,19 @@ public:
     std::uint8_t current_player() const noexcept { return decision_.state.current_player; }
     bool is_terminal() const noexcept { return terminal_.has_value(); }
     const std::optional<TerminalFacts>& terminal() const noexcept { return terminal_; }
-    // A timeout of the pending decision's actor under `clock`; never once the game is over.
+    // Only a pending actor can time out.
     std::optional<MatchResult> adjudicate_timeout(const GameClock& clock, double now_ms) const;
 
-    // Applies a legal choice of the pending decision, then every forced decision after it.
+    // Applies the choice and ensuing forced steps.
     void select(std::size_t choice_index);
-    // The legal choice whose `choice_key` is `action_key`; any other key is rejected
-    // before any state change.
+    // Rejects an unknown key before mutation.
     void select(std::string_view action_key);
 
-    // Every choice applied since the previous drain, forced ones included.
+    // All steps since last drain, including forced ones.
     std::vector<TurnTraceStep> drain_trace();
     void drain_trace(std::vector<TurnTraceStep>& out);
 
-    // The exposed decisions selected so far, in play order (forced ones are not selected):
-    // decision `index` as `observer` knew it, and the choice its actor made there.
+    // Historical exposed decision from `observer`, and its chosen action.
     std::size_t decided() const noexcept { return decided_choices_.size(); }
     PlayerView decided_view(std::size_t index, std::uint8_t observer) const;
     const TurnChoice& decided_choice(std::size_t index) const;

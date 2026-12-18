@@ -12,7 +12,7 @@ using splendor::Sha256;
 
 std::string hex_of(const std::string_view message) { return Sha256::hex(Sha256::digest(message)); }
 
-// FIPS 180-4 / NIST CAVS known answers, including the one- and two-block padding edges.
+// NIST known answers, including padding boundaries.
 TEST(Sha256, MatchesKnownAnswers) {
     EXPECT_EQ(hex_of(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     EXPECT_EQ(hex_of("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -28,8 +28,7 @@ TEST(Sha256, MatchesKnownAnswers) {
               "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 }
 
-// Streaming any split of a message gives the one-shot digest, and so does resuming from
-// the cached state of its first block.
+// Streaming splits and cached first block match one-shot digest.
 TEST(Sha256, StreamingAndResumedDigestsAgree) {
     std::string message;
     for (std::size_t index = 0; index < 300; ++index) message.push_back(static_cast<char>(index * 7));

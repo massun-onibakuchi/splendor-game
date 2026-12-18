@@ -72,7 +72,7 @@ Json parse_time_control(const Json& raw) {
     });
 }
 
-// Fixed time renews on a discretionary cleanup; only human overtime can forfeit.
+// Fixed CLEANUP renews; only human fixed-time overtime can forfeit.
 TimeControl native_time_control(const MatchSettings& settings) {
     const Json& raw = settings.time_control;
     TimeControl control;
@@ -100,7 +100,7 @@ std::string time_control_text(const Json& control) {
     return times + " per decision, timeout " + control.at("timeout").as_string("timeout");
 }
 
-// UTC from Unix milliseconds (proleptic Gregorian), without the C library's shared state.
+// UTC conversion without shared C library state.
 struct Utc {
     std::string iso;      // 2026-11-14T11:35:02Z
     std::string compact;  // 20261114T113502123Z
@@ -141,7 +141,7 @@ std::string game_id_of(const MatchSettings& settings, const std::string& compact
 
 Json optional_json(const std::optional<std::int64_t>& value) { return value ? Json(*value) : Json(); }
 
-// `{...}` member writers for the state JSON, which embeds pre-rendered boards verbatim.
+// Embed pre-rendered boards without parsing.
 void raw_member(std::string& out, const std::string_view key, const std::string_view raw) {
     if (out.size() > 1) out += ',';
     append_quoted(out, key);
@@ -155,7 +155,6 @@ void member(std::string& out, const std::string_view key, const Json& value) {
     value.dump_to(out);
 }
 
-// A `games` key: a decimal seat count a match can have.
 std::uint8_t player_count_key(const std::string& key) {
     const auto seats = key.size() == 1 ? static_cast<std::uint8_t>(key[0] - '0') : std::uint8_t{0};
     if (!supported_player_count(seats)) reject("a game's key is a seat count from two to four");
@@ -199,7 +198,7 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
     request.closed({"seats", "time_control", "show_analysis", "seed"}, "match settings");
     MatchSettings settings;
     const Json::Array& seats = request.at("seats").as_array("seats");
-    static_cast<void>(host.game(seats.size()));  // Throws for a seat count the host does not offer.
+    static_cast<void>(host.game(seats.size()));  // Reject unsupported counts.
     for (const Json& raw : seats) {
         const std::string& kind = raw.at("kind").as_string("seat kind");
         Seat seat;
@@ -229,8 +228,7 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
         }
         settings.seats.push_back(std::move(seat));
     }
-    // Every seat's name is unique: a name several seats would carry is numbered in seat
-    // order, "Human 1", "Human 2" and "A #1", "A #2" (actor names often end in digits).
+    // Disambiguate duplicate names in seat order (Human 1, A #1).
     std::vector<std::string> names;
     for (const Seat& seat : settings.seats) names.push_back(seat.name);
     for (std::size_t index = 0; index < names.size(); ++index) {
@@ -240,7 +238,7 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
         seat.name += (seat.kind == SeatKind::Human ? " " : " #") + std::to_string(order);
     }
     const Json& seed = request.at("seed");
-    // A browser cannot carry every uint64 as a JSON number; a decimal string is exact.
+    // Use decimal strings for lossless browser uint64s.
     if (seed.is_string()) {
         const std::string& text = seed.as_string("seed");
         if (text.empty() || text.size() > 20
@@ -278,7 +276,7 @@ Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std
 
 Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, const std::uint64_t unix_ms)
     : Match(catalog, std::move(host), std::move(settings), {}, {}) {
-    // Archives retain their recorded settings. New games have one fixed allowance.
+    // New games require equal allowances; replay keeps recorded values.
     const Json& control = settings_.time_control;
     if (control.at("kind").as_string("kind") != "bank"
         && control.at("human_seconds").as_uint("seconds") != control.at("agent_seconds").as_uint("seconds")) {
@@ -298,14 +296,11 @@ std::unique_ptr<Match> Match::restore(
     if (log.at("log_schema").as_string("log_schema") != kMatchLogSchema) {
         reject("not a " + std::string(kMatchLogSchema) + " log");
     }
-    // Resume identity: the restarted game continues under the logged ply cap, which decides
-    // when it ends. Rules and catalog need no comparison: replay requires the keys to
-    // regenerate the log's own steps.
+    // Require the logged cap; replay verifies game facts.
     const std::size_t logged_seats = log.at("seats").as_array("seats").size();
     if (log.at("max_game_plies").as_uint("max_game_plies", 32) != host.game(logged_seats).max_game_plies) {
         reject("the log was played under a different ply cap");
     }
-    // A logged agent restarts as the offered actor of the same identity.
     Json seats = Json::array();
     for (const Json& logged : log.at("seats").as_array("seats")) {
         if (logged.at("kind").as_string("seat kind") == "human") {
@@ -360,7 +355,6 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
         record(&verifier);
         touch();
     }
-    // Every native trace batch was verified as it was recorded.
     verifier.finish();
     for (std::size_t index = 0; index < steps_.size(); ++index) {
         Json& mine = steps_[index];
@@ -369,7 +363,6 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
             mine.set(name, theirs.at(name));
         }
         if (!mine.at("forced").as_bool("forced")) {
-            // Each decision's turn-cumulative time rebuilds the banks.
             clock_.record(
                 static_cast<std::uint8_t>(mine.at("actor").as_uint("actor", 8)),
                 static_cast<std::uint32_t>(mine.at("game_ply").as_uint("game_ply", 32)),
@@ -387,7 +380,7 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
         touch();
         return;
     }
-    // Align with the pending turn, then adopt its time since the last decision too.
+    // Restore time since the last decision too.
     const std::uint8_t actor = episode_->current_player();
     clock_.run(actor, episode_->game_ply(), now_ms);
     clock_.stop(now_ms);
@@ -398,8 +391,7 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
     }
     clock_.record(actor, episode_->game_ply(), pending);
     if (!result.is_null()) {
-        // An unfinished game can only have ended on the clock, at its pending decision:
-        // the restored clock itself must adjudicate that timeout.
+        // The reconstructed clock must prove a pending timeout.
         const std::optional<MatchResult> timeout = episode_->adjudicate_timeout(clock_, now_ms);
         const Json expected = timeout ? Json::parse(play::result_json(*timeout)) : Json();
         if (!timeout || !(result == expected)) reject("the log's result is not its replayed game's");
@@ -411,7 +403,7 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
     touch();
 }
 
-// Commands ---------------------------------------------------------------------
+// Commands
 
 void Match::start(const double now_ms) {
     if (status_ != MatchStatus::Ready) reject("the match has already started");
@@ -447,13 +439,11 @@ void Match::close(const double now_ms) {
 void Match::play(const std::string_view action_key, const std::uint64_t submitted, const double now_ms) {
     expire(now_ms);
     if (status_ != MatchStatus::Running) reject("the match is not running");
-    // Decision identity, not metadata: action keys recur across turns (the same take is
-    // often legal again), so a repeated or late confirmation never reaches a later decision.
+    // Keys recur; revision binds the actual decision.
     if (submitted != revision()) reject("the decision has changed since this action was composed");
     const std::uint8_t actor = episode_->current_player();
     if (settings_.seats[actor].kind != SeatKind::Human) reject("it is not a human seat's turn");
-    // Resolve before stopping the clock or cancelling a ponder. The engine's
-    // key-ordered lookup is also the one used by persisted submissions.
+    // Reject invalid keys before touching clock or ponder job.
     const auto& choices = episode_->legal_choices();
     std::size_t index;
     try {
@@ -461,9 +451,7 @@ void Match::play(const std::string_view action_key, const std::uint64_t submitte
     } catch (const std::invalid_argument&) {
         reject("illegal action for this decision");
     }
-    // A pondering agent's view of this decision is recorded with the move.
     Json ponder = !live_.is_null() && live_.at("kind").as_string("kind") == "ponder" ? std::move(live_) : Json();
-    // A human may play past a fixed deadline under the flag policy.
     const bool overtime = clock_.expired(now_ms);
     halt();
     apply_choice(index, decided(now_ms), Json(), std::move(ponder), overtime);
@@ -476,10 +464,10 @@ void Match::analyze(const std::optional<std::size_t> position) {
     halt();
     review_ = Json();
     review_work_ = 0;
-    ++version_;  // Review changes the display, never the archived game.
+    ++version_;  // Display only.
     review_episode_.reset();
     if (!position) return;
-    // A fresh episode replayed to the snapshot: the live one cannot rewind.
+    // Review replays a fresh episode instead of rewinding live play.
     review_episode_ = std::make_shared<TurnEpisode>(
         catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies, setup_seed_,
         episode_seed_);
@@ -489,8 +477,7 @@ void Match::analyze(const std::optional<std::size_t> position) {
         }
     }
     if (!review_episode_->is_terminal()) {
-        // The root's actor reviews its own decision when it is an agent; otherwise the
-        // first agent seat does, and a game without agents has no analysis.
+        // Prefer the reviewed actor, then the first agent.
         const std::uint8_t actor = review_episode_->current_player();
         std::optional<std::uint8_t> seat;
         if (settings_.seats[actor].kind == SeatKind::Agent) seat = actor;
@@ -501,7 +488,7 @@ void Match::analyze(const std::optional<std::size_t> position) {
     }
 }
 
-// Jobs ---------------------------------------------------------------------------
+// Jobs
 
 std::shared_ptr<const TurnEpisode> Match::job_episode() const {
     if (!job_) throw std::logic_error("no job is due");
@@ -509,7 +496,6 @@ std::shared_ptr<const TurnEpisode> Match::job_episode() const {
 }
 
 void Match::publish(const std::uint64_t job, const std::string_view report, const std::uint64_t simulations) {
-    // A stale job's report is discarded.
     if (!job_ || job_->id != job) return;
     Json value = agent_report(*job_, report);
     switch (job_->kind) {
@@ -548,13 +534,12 @@ void Match::play_agent(
     }
     const Job finished = *job_;
     if (choice >= episode_->legal_choices().size()) reject("agent selection is not a legal choice");
-    // A malformed report fails before the job ends, so the host can still report the failure.
+    // Parse before ending the job so malformed reports can fail it.
     Json search = report ? agent_report(finished, *report) : Json();
     halt();
     const std::int64_t elapsed = decided(now_ms);
     if (report) {
-        // This decision's own simulations and those pondered before it; `root_visits`
-        // includes any the agent's retained tree inherited.
+        // root_visits can include inherited tree visits, unlike simulations spent.
         search.set("simulations", Json(move_work_[finished.seat]));
         search.set("pondered_simulations", Json(ponder_work_[finished.seat]));
         search.set("think_ms", Json(elapsed));
@@ -577,7 +562,7 @@ void Match::fail(const std::uint64_t job, const std::string_view error, const do
     touch();
 }
 
-// Internals ----------------------------------------------------------------------
+// Internals
 
 void Match::touch() {
     ++version_;
@@ -594,7 +579,7 @@ std::uint8_t Match::default_perspective() const noexcept {
 }
 
 bool Match::current_job(const std::uint64_t id, const double now_ms) {
-    // A stale completion may not even adjudicate the new decision's clock.
+    // Stale completions cannot adjudicate the new clock.
     if (!job_ || job_->id != id) return false;
     expire(now_ms);
     return job_.has_value();
@@ -616,8 +601,7 @@ void Match::halt() {
     thinking_since_.reset();
 }
 
-// The episode consumes forced steps itself. Only a pending choice after MAIN needs
-// another allowance. Restore calls this before charging time spent on that choice.
+// Renew only exposed CLEANUP, before restoring its time.
 void Match::grant_cleanup() {
     if (clock_.control().kind == ClockKind::Turn
         && !episode_->is_terminal() && episode_->world().phase == DecisionPhase::Cleanup) {
@@ -640,7 +624,6 @@ void Match::advance(const double now_ms) {
         if (settings_.seats[actor].kind == SeatKind::Agent) {
             launch(JobKind::Move, actor, now_ms);
         } else {
-            // The next pondering agent in turn order thinks about the human's decision.
             const auto seats = static_cast<std::uint8_t>(settings_.seats.size());
             for (std::uint8_t offset = 1; offset < seats; ++offset) {
                 const auto seat = static_cast<std::uint8_t>((actor + offset) % seats);
@@ -665,7 +648,7 @@ void Match::launch(
     const std::uint8_t actor = episode.current_player();
     job_ = Job{next_job_++, kind, seat, actor, revision(), position,
                concealed_actor(episode.world().state, actor)};
-    // A move's thinking time runs from now, so draining a previous job spends its own.
+    // Draining the prior job charges the new move's clock.
     if (kind == JobKind::Move) thinking_since_ = now_ms;
 }
 
@@ -683,7 +666,6 @@ void Match::apply_choice(
     touch();
 }
 
-// Logs a select's steps: the chosen one first, then any forced ones it caused.
 void Match::record(
     TraceReplay* verifier, const std::optional<std::int64_t> elapsed_ms, Json search, Json ponder,
     const bool overtime) {
@@ -728,17 +710,16 @@ std::string Match::result_value() const {
     return play::result_json(match_result(*episode_->terminal()));
 }
 
-// Views --------------------------------------------------------------------------
+// Views
 
 bool Match::analysis_visible() const noexcept {
     return settings_.show_analysis || status_ == MatchStatus::Finished;
 }
 
-// A report made from a seat's knowledge of a card another seat could not identify is only
-// its presence to other seats until the game is finished.
+// Hide reports based on another seat's private cards until finish.
 Json Match::visible_report(const Json& report, const std::uint8_t perspective) const {
     if (!analysis_visible()) return Json();
-    // A report restored from a player's export may already be withheld: it has no actor.
+    // Player exports can already lack a report's actor.
     const Json* actor = report.is_null() ? nullptr : report.find("actor");
     if (!actor || status_ == MatchStatus::Finished || !report.at("concealed").as_bool("concealed")
         || actor->as_uint("actor", 8) == perspective) {
@@ -747,8 +728,7 @@ Json Match::visible_report(const Json& report, const std::uint8_t perspective) c
     return Json(Json::Object{{"kind", report.at("kind")}, {"seat", report.at("seat")}, {"concealed", true}});
 }
 
-// Stream the immutable steps directly. Never deep-copy a search report just
-// to replace it with a redaction. Only the archive has no perspective.
+// Stream immutable steps; redact without copying reports.
 void Match::append_steps(std::string& out, const std::optional<std::uint8_t> perspective) const {
     out += '[';
     for (const Json& step : steps_) {
@@ -798,7 +778,6 @@ Json Match::seats_value() const {
     return seats;
 }
 
-// The moving clock a client animates: every seat's time left now, and whose turn runs it.
 Json Match::clock_value(const double now_ms) const {
     Json remaining = Json::array();
     for (std::uint8_t seat = 0; seat < settings_.seats.size(); ++seat) {
@@ -820,9 +799,7 @@ Json Match::thinking_value(const std::uint8_t perspective, const double now_ms) 
         {"kind", job_ ? Json(job_name(job_->kind)) : Json()},
         {"elapsed_ms", thinking_since_ ? Json(static_cast<std::int64_t>(std::llround(now_ms - *thinking_since_)))
                                        : Json()},
-        // The agent's view so far of the undecided decision, its own or the pondered one.
         {"live", visible_report(live_, perspective)},
-        // A finished game's analysis of a reviewed position.
         {"review", visible_report(review_, perspective)},
     });
 }
@@ -831,8 +808,7 @@ const std::string& Match::snapshot_json(const std::uint8_t perspective, const st
     std::vector<std::string>& rendered = rendered_[perspective];
     while (rendered.size() <= position) {
         const Snapshot& snapshot = history_[rendered.size()];
-        // Acquisitions are append-only. A snapshot's own counters delimit
-        // its prefixes, including forced claims, even on a first late read.
+        // Snapshot counters bound acquisition prefixes, including late first reads.
         const auto seats = [&](const auto& lists, const auto count) {
             Json out = Json::array();
             for (std::size_t seat = 0; seat < lists.size(); ++seat) {
@@ -860,7 +836,6 @@ std::string Match::state(
     member(out, "version", Json(version_));
     member(out, "clock", clock_value(now_ms));
     member(out, "thinking", thinking_value(perspective, now_ms));
-    // Unchanged since the client's version: only the moving parts.
     if (since && *since == version_) return out + '}';
     const std::uint8_t actor = episode_->current_player();
     const bool to_move = status_ == MatchStatus::Running && !episode_->is_terminal() && actor == perspective
@@ -971,15 +946,14 @@ std::string Match::export_text(const std::uint8_t perspective, const double) {
     return out;
 }
 
-// Archive ------------------------------------------------------------------------
+// Archive
 
 Json log_summary(const Json& log, const std::string_view log_contract) {
     if (log.at("log_contract").as_string("log_contract") != log_contract) {
         reject("not a " + std::string(log_contract) + " log");
     }
     const Json& result = log.at("result");
-    // Validate every field needed by the later aggregate while failures can
-    // still be attributed to an individual archive file.
+    // Validate before aggregation so errors identify the archive file.
     if (!result.is_null()) {
         for (const Json& winner : result.at("winners").as_array("winners")) {
             winner.as_uint("winner", 3);
@@ -1001,7 +975,6 @@ Json log_summary(const Json& log, const std::string_view log_contract) {
     std::uint64_t decisions = 0;
     for (const Json& step : log.at("steps").as_array("steps")) decisions += step.at("forced").as_bool("forced") ? 0 : 1;
     const bool show_analysis = log.at("show_analysis").as_bool("show_analysis");
-    // Assisted games and timeout forfeits are not ordinary results for strength.
     const bool ordinary = !result.is_null() && human && agent && !show_analysis
         && result.at("reason").as_string("reason") != "timeout";
     return Json(Json::Object{
@@ -1050,8 +1023,7 @@ Json archive_records(const Json::Array& summaries) {
                 humans = static_cast<SeatMask>(humans | (1U << seat.at("seat").as_uint("seat", 3)));
             }
         }
-        // An identity seated more than once plays one game against the humans: it wins when any
-        // of its seats does and no human does.
+        // Count repeated identities once; any win counts unless a human wins.
         std::vector<std::pair<const Json*, SeatMask>> identities;
         for (const Json& seat : seats) {
             if (seat.at("kind").as_string("kind") != "agent") continue;

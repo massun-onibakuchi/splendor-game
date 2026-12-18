@@ -1,13 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(SplendorGame VERSION 0.1.0 LANGUAGES CXX)
 
-# A consumer that adds this directory gets the library alone; a top-level build also
-# builds its tests and benchmark and installs the CMake package.
 string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}" SPLENDOR_GAME_TOP_LEVEL)
 option(SPLENDOR_GAME_BUILD_TESTS "Build the game tests and benchmark" ${SPLENDOR_GAME_TOP_LEVEL})
 option(SPLENDOR_GAME_INSTALL "Install the SplendorGame CMake package" ${SPLENDOR_GAME_TOP_LEVEL})
-# The seed law's domain-separation tag: every seed the engine derives depends on it. A
-# downstream that already published seeds under another tag builds with that tag.
+# Match this tag when reproducing published seeds.
 set(SPLENDOR_GAME_SEED_NAMESPACE "splendor-seed-derivation-v1" CACHE STRING
   "Domain-separation tag of the seed law (26-33 characters of [a-z0-9.-])")
 string(LENGTH "${SPLENDOR_GAME_SEED_NAMESPACE}" SPLENDOR_GAME_SEED_NAMESPACE_LENGTH)
@@ -50,18 +47,14 @@ target_include_directories(splendor_game
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_compile_options(splendor_game PRIVATE -Wall -Wextra -Wpedantic)
 
-# Hosts and boards: presentation over the game library, which holds no host. JSON and
-# SHA-256 are the game library's (`splendor/json.hpp`, `splendor/sha256.hpp`).
 add_library(splendor_play src/play/match.cpp src/play/render.cpp)
 add_library(splendor::play ALIAS splendor_play)
 set_target_properties(splendor_play PROPERTIES EXPORT_NAME play)
 target_link_libraries(splendor_play PUBLIC splendor_game)
-# A shared play library finds the shared game library installed beside it.
+# Resolve the sibling shared library at runtime.
 set_target_properties(splendor_play PROPERTIES INSTALL_RPATH "$<IF:$<PLATFORM_ID:Darwin>,@loader_path,$ORIGIN>")
 target_compile_options(splendor_play PRIVATE -Wall -Wextra -Wpedantic)
 
-# The standard catalog that every consumer loads: in this source tree, or installed
-# beside the package (`SplendorGame_CATALOG` after `find_package`).
 set(SPLENDOR_GAME_CATALOG "${PROJECT_SOURCE_DIR}/data/standard-catalog-v1/catalog.json"
   CACHE INTERNAL "The standard Splendor catalog")
 
@@ -114,7 +107,7 @@ add_executable(splendor_game_tests
   tests/player_count_test.cpp
   tests/sha256_test.cpp
   tests/turn_test.cpp)
-# A game test must link without a host. Only play consumers link both layers.
+# Core tests must link without the host.
 add_executable(splendor_play_tests tests/match_host_test.cpp)
 target_link_libraries(splendor_game_tests PRIVATE splendor::game GTest::gtest_main)
 target_link_libraries(splendor_play_tests PRIVATE splendor::play GTest::gtest_main)

@@ -1,5 +1,4 @@
-"""The Python engine surface: columnar choices agree with the rendered ones, index
-selection plays the same game as key selection, and an episode owns its catalog."""
+"""Check columnar choices, key/index parity and catalog ownership."""
 
 from __future__ import annotations
 
@@ -51,7 +50,6 @@ def test_the_choice_table_is_the_rendered_choices_column_by_column() -> None:
             assert bool(table["null_take"][row]) == (
                 choice["family"] == "take" and not any(choice["delta"])
             )
-        # One intent never spans two families.
         families = {}
         for family, intent in zip(table["family"], table["intent"], strict=True):
             assert families.setdefault(intent, family) == family
@@ -70,7 +68,6 @@ def test_index_selection_plays_the_key_selected_game() -> None:
         assert by_index.observe(0) == by_key.observe(0)
     assert by_key.is_terminal()
     assert by_index.terminal() == by_key.terminal()
-    # A finished episode has no decision: no keys, and no table to stage.
     assert by_index.choices() == ()
     with pytest.raises(ValueError, match="finished episode"):
         by_index.choice_table()

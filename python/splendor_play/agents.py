@@ -1,4 +1,4 @@
-"""The play host's agent contract: what a match asks of the seats it does not drive itself."""
+"""Agent protocol for the play host."""
 from __future__ import annotations
 
 import threading
@@ -12,9 +12,7 @@ Publish = Callable[[str, int], None]
 
 
 class PlayerRef(Protocol):
-    """One offered actor. `identity` is stable across labels and paths (for example a
-    payload digest), made of `[A-Za-z0-9._-]`: game IDs carry it and archives group results
-    by it. `player_counts` are the seat counts of the games it plays."""
+    """Stable identity groups archives across names and paths."""
 
     label: str
     identity: str
@@ -24,17 +22,14 @@ class PlayerRef(Protocol):
 
 
 class GameRules(Protocol):
-    """One seat count's rules: the ply cap that ends its matches, and `conditions` (an agent's
-    search configuration, for example) that their logs keep verbatim."""
+    """Rules by seat count; conditions are logged verbatim."""
 
     max_game_plies: int
     conditions: Mapping[str, Any]
 
 
 class MatchSetup(Protocol):
-    """What every match of one host shares. `log_contract` is the name the composer persists
-    logs of `match.MATCH_LOG_SCHEMA` under (that name itself when it has no other); `games`
-    holds the rules of each seat count the host offers."""
+    """Offered actors, rules by seat count and persisted log contract."""
 
     log_contract: str
     games: Mapping[int, GameRules]
@@ -42,9 +37,7 @@ class MatchSetup(Protocol):
 
 
 class Job:
-    """One job of an agent seat. `root_actor` is the job's decision's actor: the seat itself
-    for its own moves, a human it ponders, or either in a finished game's review. Callbacks
-    given to `on_end` run when the host ends the job."""
+    """root_actor may differ from the search seat. on_end runs when the job ends."""
 
     def __init__(self, id: int, kind: str, seat: int, root_actor: int,
                  position: int | None = None) -> None:
@@ -78,30 +71,26 @@ class Job:
 
 @dataclass(frozen=True)
 class Move:
-    """`choice` indexes the legal choices of the job's decision."""
+    """Choice is a legal-choice index."""
 
     choice: int
     report: str | None = None
 
 
 class Thought(Protocol):
-    """A started job, run off the host's lock: a move job returns a `Move`, others `None`."""
+    """Runs outside the host lock; only move jobs return a selection."""
 
     def run(self, publish: Publish) -> Move | None: ...
 
 
 class Agent(Protocol):
-    """One actor's play at one seat of one match, driven by the host.
-
-    `start` runs under the host's lock with read-only views that expire when it returns.
-    Reports are display and evidence only, never commands.
-    """
+    """One agent per seat; warm before clocks and receive read-only native views."""
 
     def warm(self, episode: Episode) -> None: ...
     def start(self, job: Job, episode: Episode, clock: Clock, now_ms: float) -> Thought: ...
 
 
-# An agent for an offered actor at a seat of a match of `player_count` seats.
+# Factory arguments: actor, seat, seat count.
 AgentFactory = Callable[[PlayerRef, int, int], Agent]
 
 __all__ = [

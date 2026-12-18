@@ -10,9 +10,7 @@
 
 namespace splendor::detail {
 
-// A maximum-colour payment spends the least possible gold. Every other payment
-// substitutes some of the remaining gold for those coloured tokens, and each
-// substitution vector describes exactly one payment.
+// All payments substitute spare gold into the minimum-gold payment.
 using Payment = std::array<std::uint8_t, kTokenColorCount>;
 
 static_assert(kTokenColorCount == 6 && kGemColorCount == 5);
@@ -28,14 +26,12 @@ inline Payment unpack_payment(const std::uint64_t bytes) {
     return payment;
 }
 
-// One byte per count, white in the low byte. Each edge replaces one coloured
-// token with gold; restrict further replacements to this or a later colour so
-// every node is a distinct legal payment. Children before parent gives the
-// ascending coloured-payment order needed by callers.
+// Replace gems with gold in nondecreasing color order to avoid duplicates.
+// Children first gives ascending payment order; white is the low byte.
 template <typename Emit>
 void visit_substitutions(std::uint64_t payment, std::uint64_t colors, int spare, const Emit& emit) {
     while (colors) {
-        const auto flag = colors & -colors;  // high bit of the earliest remaining colour
+        const auto flag = colors & -colors;  // Earliest color flag.
         const auto unit = flag >> 7;
         const auto next = payment - unit + kGoldUnit;
         const auto later = colors & (colors - 1);
@@ -45,8 +41,7 @@ void visit_substitutions(std::uint64_t payment, std::uint64_t colors, int spare,
     }
 }
 
-// Minimum gold first establishes affordability. Its five coloured counts and
-// gold sum use separate lanes; even the sum for an unaffordable custom card fits.
+// Separate gold sum lane fits even unaffordable custom costs.
 class PaymentBudget {
 public:
     explicit PaymentBudget(const PlayerState& player)

@@ -32,7 +32,6 @@ template <typename T> std::string json(const T& value) {
     }
 }
 
-// The first `count` entries of a seat- or slot-indexed array.
 template <typename T, std::size_t N>
 std::span<const T> head(const std::array<T, N>& values, const std::size_t count) {
     return {values.data(), count};
@@ -46,7 +45,7 @@ std::vector<std::uint8_t> seats_of(const SeatMask mask, const std::uint8_t playe
     return seats;
 }
 
-// `count color` for each colour whose signed count is positive, or "nothing".
+// Format positive counts, or “nothing”.
 template <typename T>
 std::string token_list(const std::array<T, kTokenColorCount>& counts, const int sign = 1) {
     std::string out;

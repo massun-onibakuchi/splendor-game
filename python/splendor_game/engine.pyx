@@ -607,9 +607,10 @@ cdef Result _result(const SplendorResult& native):
 
 cdef class MatchResult:
     """How a refereed game finished, for ratings: `placements` rank seats never eliminated first,
-    later eliminations ahead of earlier ones, then prestige, then fewer purchased cards; equal seats
-    share a place. `eliminated` lists seats in elimination order; `reason` is `ended` when the
-    referee ended the game before a terminal position."""
+    later eliminations ahead of earlier ones. A target finish ranks the seats still playing by
+    prestige, then fewer purchased cards; at the ply cap or an `ended` game they share a place.
+    Equal seats share a place. `eliminated` lists seats in elimination order; `reason` is `ended`
+    when the referee ended the game before a terminal position."""
     cdef readonly str reason
     cdef readonly tuple final_prestige
     cdef readonly tuple purchased_cards

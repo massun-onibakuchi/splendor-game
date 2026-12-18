@@ -37,8 +37,9 @@ MatchResult match_result(
     const std::array<std::uint8_t, kMaxPlayers>& eliminated);
 
 // Finishing places for ratings, 1 for the best: seats never eliminated ahead of eliminated ones,
-// later eliminations ahead of earlier ones, then more prestige, then fewer purchased cards (the
-// official tie-break). Seats equal on all four share a place; unseated seats are 0.
+// later eliminations ahead of earlier ones. A target finish ranks the seats still playing by more
+// prestige, then fewer purchased cards (the official tie-break); the ply cap or an arena's end
+// leaves them tied, as an unfinished game is a draw. Equal seats share a place; unseated are 0.
 std::array<std::uint8_t, kMaxPlayers> match_placements(const MatchResult& result);
 
 // `{reason, final_prestige, purchased_cards, eliminated, placements}` over the seated seats;

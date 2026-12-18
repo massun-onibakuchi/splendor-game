@@ -48,9 +48,11 @@ under `flag`, its late decision is only marked overtime. A game without a time c
 - Play ends at a terminal position, the target score with equal turns or the ply cap, or when the
   arena calls `end`, on the current standings.
 - `match_placements` ranks seats for ratings: seats never eliminated first, later eliminations
-  ahead of earlier ones, then more prestige, then fewer purchased cards; seats equal on all four
-  share a place. Ratings read placements; training reads the outcome law's winners and utilities
-  ([staged actions](staged-actions.md#game-rules)), which name no winner at the ply cap.
+  ahead of earlier ones. A target finish ranks the seats still playing by more prestige, then fewer
+  purchased cards. The ply cap or the arena's `end` leaves them sharing a place: an unfinished game
+  is a draw, as Floodgate scores its move limit. Seats equal on all counts share a place. Ratings
+  read placements; training reads the outcome law's winners and utilities
+  ([staged actions](staged-actions.md#game-rules)), which likewise name no winner at the ply cap.
 
 ## Records
 

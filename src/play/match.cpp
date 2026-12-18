@@ -814,12 +814,14 @@ std::string Match::export_text(const std::uint8_t perspective, const double) {
     }
     if (const std::optional<MatchResult>& result = referee_->result()) {
         const auto places = match_placements(*result);
-        std::string outcome;
+        std::string first_placed;
         std::size_t first = 0;
         for (std::size_t seat = 0; seat < names.size(); ++seat) {
-            if (places[seat] == 1) outcome += (first++ ? " and " : "") + names[seat];
+            if (places[seat] == 1) first_placed += (first++ ? " and " : "") + names[seat];
         }
-        outcome += first == 1 ? " wins" : " share first place";
+        // Every seat sharing first place is a draw, as at the ply cap.
+        std::string outcome = first == names.size() ? std::string("Draw")
+                                                    : first_placed + (first == 1 ? " wins" : " share first place");
         for (const Elimination& elimination : referee_->eliminations()) {
             outcome += "; " + names[elimination.seat] + " eliminated ("
                 + std::string(elimination_cause_name(elimination.cause)) + ")";

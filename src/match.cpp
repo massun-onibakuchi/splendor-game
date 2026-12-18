@@ -38,6 +38,8 @@ std::array<std::uint8_t, kMaxPlayers> match_placements(const MatchResult& result
     };
     const auto ahead = [&](const std::size_t seat, const std::size_t other) {
         if (standing(seat) != standing(other)) return standing(seat) > standing(other);
+        // Seats still playing: only a target finish ranks them; the cap or an arena's end is a draw.
+        if (result.reason != MatchTermination::TargetScoreEqualTurns) return false;
         if (result.final_prestige[seat] != result.final_prestige[other]) {
             return result.final_prestige[seat] > result.final_prestige[other];
         }

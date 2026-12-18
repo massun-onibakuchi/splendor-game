@@ -12,46 +12,56 @@ namespace {
 using namespace splendor;
 using Places = std::array<std::uint8_t, kMaxPlayers>;
 
-// Seats never eliminated rank first, later eliminations ahead of earlier ones, then prestige, then
-// fewer purchases; seats equal on all four share a place.
+// Seats never eliminated rank first, later eliminations ahead of earlier ones; a target finish ranks
+// the seats still playing by prestige, then fewer purchases. Equal seats share a place.
 TEST(MatchTest, PlacementsRankEliminationsThenTheOfficialTieBreak) {
     // Seat 2 left after seat 0 and outranks it; both trail every seat still playing.
     const MatchResult dropped{MatchTermination::TargetScoreEqualTurns, 4, {15, 15, 20, 9}, {10, 12, 3, 4}, {1, 0, 2, 0}};
     EXPECT_EQ(match_placements(dropped), (Places{4, 1, 3, 2}));
     const MatchResult tied{MatchTermination::TargetScoreEqualTurns, 4, {15, 15, 12, 15}, {10, 12, 5, 10}, {}};
     EXPECT_EQ(match_placements(tied), (Places{1, 3, 4, 1}));
-    // The cap names no winner under the outcome law, yet its places follow the same order.
-    const MatchResult capped{MatchTermination::MaxGamePlies, 3, {9, 4, 9}, {3, 1, 2}, {}};
-    EXPECT_EQ(match_placements(capped), (Places{2, 3, 1, 0}));
-    const MatchResult ended{MatchTermination::Ended, 2, {11, 4}, {6, 2}, {1, 0}};
-    EXPECT_EQ(match_placements(ended), (Places{2, 1, 0, 0}));
 
     const Json json = match_result_json(dropped);
     EXPECT_EQ(json.at("eliminated"), Json::parse("[0,2]"));
     EXPECT_EQ(json.at("placements"), Json::parse("[4,1,3,2]"));
 }
 
-// Without eliminations, a target finish places exactly the outcome law's winners first.
-TEST(MatchTest, FirstPlaceIsTheWinnersOfATargetFinish) {
+// The ply cap and an arena's end leave the game unfinished: every seat still playing draws, whatever
+// its prestige, and eliminations still rank below them.
+TEST(MatchTest, UnfinishedGamesTieTheSeatsStillPlaying) {
+    const MatchResult capped{MatchTermination::MaxGamePlies, 3, {9, 4, 9}, {3, 1, 2}, {}};
+    EXPECT_EQ(match_placements(capped), (Places{1, 1, 1, 0}));
+    const MatchResult capped_after_timeout{MatchTermination::MaxGamePlies, 3, {9, 4, 9}, {3, 1, 2}, {0, 1, 0}};
+    EXPECT_EQ(match_placements(capped_after_timeout), (Places{1, 3, 1, 0}));
+    const MatchResult ended{MatchTermination::Ended, 4, {11, 4, 7, 2}, {6, 2, 5, 1}, {0, 2, 0, 1}};
+    EXPECT_EQ(match_placements(ended), (Places{1, 3, 1, 4}));
+    const MatchResult duel{MatchTermination::Ended, 2, {11, 4}, {6, 2}, {1, 0}};
+    EXPECT_EQ(match_placements(duel), (Places{2, 1, 0, 0}));
+}
+
+// Without eliminations, first place is exactly the outcome law's winners after a target finish, and
+// every seat at the cap, where the law names no winner.
+TEST(MatchTest, FirstPlaceFollowsTheOutcomeLaw) {
     const Catalog catalog = Catalog::load(SPLENDOR_GAME_CATALOG);
-    std::size_t finishes = 0;
+    std::array<std::size_t, 2> ends{};
     for (const std::uint8_t players : {2, 3, 4}) {
         for (std::uint64_t game = 0; game < 10; ++game) {
-            TurnEpisode episode(catalog, players, 400, game, game + 1);
+            TurnEpisode episode(catalog, players, game % 2 == 0 ? 400 : 12, game, game + 1);
             while (!episode.is_terminal()) {
                 episode.select(derive64(episode.decision_seed(), "pick") % episode.legal_choices().size());
             }
             const TerminalFacts& terminal = *episode.terminal();
-            if (terminal.reason != TerminalReason::TargetScoreEqualTurns) continue;
-            ++finishes;
+            const bool capped = terminal.reason == TerminalReason::MaxGamePlies;
+            ++ends[capped];
             const auto places = match_placements(
                 match_result(episode.world().state, match_termination(terminal.reason), {}));
             for (std::uint8_t seat = 0; seat < players; ++seat) {
-                EXPECT_EQ(places[seat] == 1, contains(terminal.winners, seat));
+                EXPECT_EQ(places[seat] == 1, capped || contains(terminal.winners, seat));
             }
         }
     }
-    EXPECT_GT(finishes, 0U);
+    EXPECT_GT(ends[0], 0U);
+    EXPECT_GT(ends[1], 0U);
 }
 
 TEST(MatchTest, DecidedHistoryKeepsSelectedDecisionsAsEachSeatKnewThem) {

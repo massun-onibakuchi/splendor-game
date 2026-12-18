@@ -152,6 +152,7 @@ ValidationResult validate_state(
     const StateBoundary boundary) {
     const bool intermediate = boundary == StateBoundary::Intermediate;
     if (max_game_plies == 0) return invalid("max_game_plies must be positive");
+    if (state.game_ply > max_game_plies) return invalid("game ply exceeds max_game_plies");
     if (!supported_player_count(state.player_count)) return invalid("player count is unsupported");
     const std::uint8_t seats = state.player_count;
     if (state.current_player >= seats || state.starting_player >= seats) {
@@ -181,9 +182,8 @@ ValidationResult validate_state(
            })) {
         return invalid("target prestige reached before endgame trigger");
     }
-    if (require_nonterminal && terminal_facts(state, max_game_plies)) {
-        return invalid("state is terminal");
-    }
+    const bool terminal = terminal_facts(state, max_game_plies).has_value();
+    if (require_nonterminal && terminal) return invalid("state is terminal");
 
     CardSet seen_cards = state.unknown_card_ids;
     auto add_card = [&](const std::uint16_t id) -> const char* {
@@ -277,11 +277,15 @@ ValidationResult validate_state(
         for (const PlayerState& player : seated(state)) total += player.tokens[color];
         if (total != supply) return invalid("token conservation failed");
     }
+    // A game's last turn skips its public refill, leaving one slot its deck could fill.
+    std::size_t unfilled = 0;
     for (std::size_t tier = 0; !intermediate && tier < kTierCount; ++tier) {
-        if (unknown_counts[tier] != concealed_counts[tier] && market_gap(state, tier)) {
-            return invalid("market has an empty slot while its deck is nonempty");
-        }
+        if (unknown_counts[tier] == concealed_counts[tier]) continue;
+        const auto first = state.market_card_ids.begin() + static_cast<std::ptrdiff_t>(tier * kMarketSlotsPerTier);
+        unfilled += static_cast<std::size_t>(
+            std::count_if(first, first + kMarketSlotsPerTier, [](const auto card) { return !card; }));
     }
+    if (unfilled > (terminal ? 1U : 0U)) return invalid("market has an empty slot while its deck is nonempty");
     return ValidationResult{true, {}};
 }
 

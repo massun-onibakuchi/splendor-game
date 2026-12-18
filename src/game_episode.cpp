@@ -60,12 +60,6 @@ void TurnEpisode::apply(const TurnChoice choice, const bool forced) {
     if (terminal_) choices_.clear();
 }
 
-std::optional<MatchResult> TurnEpisode::adjudicate_timeout(
-    const GameClock& clock, const double now_ms) const {
-    if (terminal_) return std::nullopt;
-    return splendor::adjudicate_timeout(clock, decision_.state, now_ms);
-}
-
 void TurnEpisode::select(const std::size_t choice_index) {
     if (terminal_) throw std::logic_error("episode is already terminal");
     if (choice_index >= choices_.size()) throw std::out_of_range("choice index is out of range");

@@ -33,8 +33,7 @@ add_library(splendor_game
   src/match.cpp
   src/observation.cpp
   src/primary.cpp
-  src/record.cpp
-  src/replay.cpp
+  src/referee.cpp
   src/seed.cpp
   src/state.cpp
   src/terminal.cpp
@@ -108,7 +107,7 @@ add_executable(splendor_game_tests
   tests/observation_test.cpp
   tests/json_test.cpp
   tests/player_count_test.cpp
-  tests/record_test.cpp
+  tests/referee_test.cpp
   tests/sha256_test.cpp
   tests/turn_test.cpp)
 # Core tests must link without the host.
@@ -121,6 +120,8 @@ foreach(target splendor_game_tests splendor_play_tests)
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   gtest_discover_tests(${target})
 endforeach()
+add_test(NAME module_boundaries
+  COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}" -P "${PROJECT_SOURCE_DIR}/cmake/check_boundaries.cmake")
 
 add_executable(splendor_game_benchmark benchmarks/playout_benchmark.cpp)
 target_link_libraries(splendor_game_benchmark PRIVATE splendor::game)

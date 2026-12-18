@@ -82,8 +82,8 @@ class Match:
         cls, setup: MatchSetup, log: str, *, catalog: Catalog, agents: AgentFactory,
         archive: Archive | None,
     ) -> Match:
-        """Replay into paused or finished state; restore elapsed time, not search trees."""
-        return cls(HostMatch.restore(catalog, host_json(setup), log, _now()), setup, agents, archive)
+        """Replay the record into paused or finished state, with its clock; not search trees."""
+        return cls(HostMatch.restore(catalog, host_json(setup), log), setup, agents, archive)
 
     @property
     def default_perspective(self) -> int:

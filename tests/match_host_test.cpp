@@ -35,7 +35,12 @@ Json agent(const std::string& name, const bool ponder = false) {
 
 Json human() { return Json::parse(R"({"kind":"human"})"); }
 
-MatchSettings settings(Json::Array seats, const std::string& time_control = R"({"kind":"turn","human_seconds":5,"agent_seconds":5,"timeout":"flag"})",
+// Fischer: 5 s added per turn, late decisions only marked.
+constexpr const char* kPractice = R"({"initial_ms":0,"increment_ms":5000,"timeout":"flag"})";
+constexpr const char* kOneSecond = R"({"initial_ms":1000,"increment_ms":0,"timeout":"eliminate"})";
+constexpr const char* kMinute = R"({"initial_ms":60000,"increment_ms":0,"timeout":"eliminate"})";
+
+MatchSettings settings(Json::Array seats, const std::string& time_control = kPractice,
                        const bool show_analysis = true, const MatchHost& offered = host()) {
     return parse_settings(Json(Json::Object{{"seats", Json(std::move(seats))},
                                             {"time_control", Json::parse(time_control)},
@@ -81,12 +86,10 @@ TEST(MatchHost, SettingsSeatAnyKindsAtEverySupportedCount) {
     EXPECT_THROW(settings({human(), human(), agent("D")}), std::invalid_argument);
     MatchHost duels = host();
     duels.games.erase(3);
-    EXPECT_THROW(settings({human(), human(), human()}, R"({"kind":"bank","seconds":60})", true, duels),
+    EXPECT_THROW(settings({human(), human(), human()}, kMinute, true, duels), std::invalid_argument);
+    EXPECT_THROW(settings({human(), agent("A")}, R"({"initial_ms":0,"increment_ms":0,"timeout":"flag"})"),
                  std::invalid_argument);
-    EXPECT_THROW(settings({human(), agent("A")}, R"({"kind":"turn","human_seconds":0,"agent_seconds":5,"timeout":"flag"})"),
-                 std::invalid_argument);
-    EXPECT_THROW(Match(catalog(), host(), settings({human(), agent("A")},
-        R"({"kind":"turn","human_seconds":60,"agent_seconds":5,"timeout":"flag"})"), 0), std::invalid_argument);
+    EXPECT_THROW(settings({human(), agent("A")}, R"({"kind":"bank","seconds":60})"), std::invalid_argument);
 }
 
 // Humans submit revision-bound keys; agents submit job-bound indexes.
@@ -134,11 +137,12 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     while (match.status() == MatchStatus::Running) play_agent_first(match, now++);
     EXPECT_EQ(match.status(), MatchStatus::Finished);
     const Json log = Json::parse(match.archive_log(now));
-    EXPECT_EQ(log.at("result").at("reason").as_string("reason"), "max_game_plies");
-    EXPECT_TRUE(log.at("result").at("winners").as_array("winners").empty());
-    const std::unique_ptr<Match> restored = Match::restore(catalog(), host(20), log, now);
+    const Json& result = log.at("record").at("result");
+    EXPECT_EQ(result.at("reason").as_string("reason"), "max_game_plies");
+    EXPECT_TRUE(result.at("eliminated").as_array("eliminated").empty());
+    const std::unique_ptr<Match> restored = Match::restore(catalog(), host(20), log);
     EXPECT_EQ(restored->status(), MatchStatus::Finished);
-    EXPECT_EQ(Json::parse(restored->archive_log(now)).at("steps"), log.at("steps"));
+    EXPECT_EQ(Json::parse(restored->archive_log(now)), log);
     // First late read must not show later acquisitions.
     const Json reviewed = state(*restored, 1, now);
     bool bought = false;
@@ -159,16 +163,18 @@ TEST(MatchHost, AgentsPlayEachOtherAndTheLogReplays) {
     restored->finish(restored->job()->id, now);
     EXPECT_FALSE(restored->take_unsaved());
     EXPECT_THROW(restored->export_text(2, now), std::invalid_argument);
-    EXPECT_THROW(Match::restore(catalog(), host(30), log, now), std::invalid_argument);
+    EXPECT_THROW(Match::restore(catalog(), host(30), log), std::invalid_argument);
     MatchHost other = host(20);
     other.actors.erase(other.actors.begin() + 1);  // B
-    EXPECT_THROW(Match::restore(catalog(), other, log, now), std::invalid_argument);
-    Json forged = log;
-    forged.as_object("log");
-    Json steps = log.at("steps");
-    steps.as_array("steps")[0].set("actor", Json(1));
-    forged.set("steps", steps);
-    EXPECT_THROW(Match::restore(catalog(), host(20), forged, now), std::invalid_argument);
+    EXPECT_THROW(Match::restore(catalog(), other, log), std::invalid_argument);
+    Json reseeded = log;
+    reseeded.set("seed", Json("1235"));
+    EXPECT_THROW(Match::restore(catalog(), host(20), reseeded), std::invalid_argument);
+    Json unreported = log;
+    Json reports = log.at("reports");
+    reports.as_array("reports").pop_back();
+    unreported.set("reports", reports);
+    EXPECT_THROW(Match::restore(catalog(), host(20), unreported), std::invalid_argument);
 }
 
 // Restore each seat count under its own cap and rules.
@@ -176,22 +182,22 @@ TEST(MatchHost, EachSeatCountPlaysUnderItsOwnRules) {
     MatchHost tables = host(20);
     tables.games[3].conditions = Json::parse(R"({"search":"table"})");
     const MatchSettings three =
-        settings({agent("A"), agent("B"), agent("A")}, R"({"kind":"bank","seconds":60})", true, tables);
+        settings({agent("A"), agent("B"), agent("A")}, kMinute, true, tables);
     Match match(catalog(), tables, three, 1'700'000'000'000ULL);
     match.start(0);
     double now = 1;
     while (match.status() == MatchStatus::Running) play_agent_first(match, now++);
     const Json log = Json::parse(match.archive_log(now));
-    EXPECT_EQ(log.at("result").at("reason").as_string("reason"), "max_game_plies");
-    EXPECT_EQ(log.at("max_game_plies").as_uint("max_game_plies"), 30U);
+    EXPECT_EQ(log.at("record").at("result").at("reason").as_string("reason"), "max_game_plies");
+    EXPECT_EQ(log.at("record").at("max_game_plies").as_uint("max_game_plies"), 30U);
     EXPECT_EQ(log.at("conditions"), tables.games[3].conditions);
-    EXPECT_EQ(Match::restore(catalog(), tables, log, now)->status(), MatchStatus::Finished);
+    EXPECT_EQ(Match::restore(catalog(), tables, log)->status(), MatchStatus::Finished);
     MatchHost recapped = tables;
     recapped.games[3].max_game_plies = 33;
-    EXPECT_THROW(Match::restore(catalog(), recapped, log, now), std::invalid_argument);
+    EXPECT_THROW(Match::restore(catalog(), recapped, log), std::invalid_argument);
     MatchHost duels = tables;
     duels.games.erase(3);
-    EXPECT_THROW(Match::restore(catalog(), duels, log, now), std::invalid_argument);
+    EXPECT_THROW(Match::restore(catalog(), duels, log), std::invalid_argument);
 }
 
 TEST(MatchHost, HumansTakeTurnsFromTheirOwnPerspectives) {
@@ -207,33 +213,43 @@ TEST(MatchHost, HumansTakeTurnsFromTheirOwnPerspectives) {
     }
 }
 
-TEST(MatchHost, AnExpiredBankLosesForTheTimedOutSeatAlone) {
-    Match match(catalog(), host(), settings({human(), agent("A")}, R"({"kind":"bank","seconds":1})"),
-                1'700'000'000'000ULL);
+// This host ends the game when a seat runs out of time; that seat places last.
+TEST(MatchHost, RunningOutOfTimeEliminatesTheSeatAndEndsTheGame) {
+    Match match(catalog(), host(), settings({human(), agent("A")}, kOneSecond), 1'700'000'000'000ULL);
     match.start(0);
     EXPECT_EQ(state(match, 0, 999).at("status").as_string("status"), "running");
     const Json view = state(match, 0, 1000);
     EXPECT_EQ(view.at("status").as_string("status"), "finished");
-    EXPECT_EQ(view.at("result").at("reason").as_string("reason"), "timeout");
-    EXPECT_EQ(view.at("result").at("winners"), Json::parse("[1]"));
-    EXPECT_EQ(view.at("result").at("timed_out_seat").as_uint("seat"), 0U);
+    EXPECT_EQ(view.at("result").at("reason").as_string("reason"), "ended");
+    EXPECT_EQ(view.at("result").at("eliminated"), Json::parse("[0]"));
+    EXPECT_EQ(view.at("result").at("placements"), Json::parse("[2,1]"));
 }
 
-// Forged timeout: pending use below deadline.
-TEST(MatchHost, ATimeoutRestoresOnlyFromAnExpiredClock) {
-    Match match(catalog(), host(), settings({human(), agent("A")}, R"({"kind":"bank","seconds":1})"),
-                1'700'000'000'000ULL);
+// Forged timeouts: the recorded use falls short of the deadline, or play went on after it.
+TEST(MatchHost, ATimeoutRestoresOnlyFromAnExpiredClockThatEndedTheGame) {
+    Match match(catalog(), host(), settings({human(), agent("A")}, kOneSecond), 1'700'000'000'000ULL);
     match.start(0);
     static_cast<void>(match.state(0, std::nullopt, 1000));
-    Json log = Json::parse(match.archive_log(1000));
-    ASSERT_EQ(log.at("result").at("reason").as_string("reason"), "timeout");
-    EXPECT_EQ(Match::restore(catalog(), host(), log, 5000)->status(), MatchStatus::Finished);
-    log.set("pending_elapsed_ms", Json(std::uint64_t{10}));
-    EXPECT_THROW(static_cast<void>(Match::restore(catalog(), host(), log, 5000)), std::invalid_argument);
+    const Json log = Json::parse(match.archive_log(1000));
+    ASSERT_EQ(log.at("record").at("result").at("reason").as_string("reason"), "ended");
+    EXPECT_EQ(Match::restore(catalog(), host(), log)->status(), MatchStatus::Finished);
+    const auto forged = [&](const auto& edit) {
+        Json record = log.at("record");
+        edit(record);
+        Json tampered = log;
+        tampered.set("record", record);
+        EXPECT_THROW(static_cast<void>(Match::restore(catalog(), host(), tampered)), std::invalid_argument);
+    };
+    forged([](Json& record) {
+        Json eliminations = record.at("eliminations");
+        eliminations.as_array("eliminations")[0].set("elapsed_ms", Json(std::uint64_t{10}));
+        record.set("eliminations", eliminations);
+    });
+    forged([](Json& record) { record.set("result", Json()); });
 }
 
 TEST(MatchHost, StaleCompletionsCannotExpireTheNextJob) {
-    Match match(catalog(), host(), settings({agent("A"), agent("B")}, R"({"kind":"bank","seconds":1})"),
+    Match match(catalog(), host(), settings({agent("A"), agent("B")}, kOneSecond),
                 1'700'000'000'000ULL);
     match.start(0);
     const auto previous = match.job()->id;
@@ -270,16 +286,19 @@ TEST(MatchHost, APausedLogRestartsAtItsPendingDecision) {
     play_agent_first(match, 2000);
     match.pause(2700);
     const Json log = Json::parse(match.archive_log(2700));
-    EXPECT_EQ(log.at("pending_elapsed_ms").as_uint("pending"), 700U);
-    const std::unique_ptr<Match> restored = Match::restore(catalog(), host(), log, 10'000);
+    EXPECT_EQ(log.at("record").at("pending_elapsed_ms").as_uint("pending"), 700U);
+    const std::unique_ptr<Match> restored = Match::restore(catalog(), host(), log);
     EXPECT_EQ(restored->status(), MatchStatus::Paused);
-    EXPECT_EQ(Json::parse(restored->archive_log(10'000)).at("steps"), log.at("steps"));
+    EXPECT_EQ(Json::parse(restored->archive_log(10'000)), log);
     EXPECT_EQ(restored->clock().used_ms(10'000), 700);
     EXPECT_EQ(restored->episode().world(), match.episode().world());
 }
 
-TEST(MatchHost, CleanupGetsAFreshAllowanceOnlyOnceAcrossPauseAndRestore) {
-    Match match(catalog(), host(), settings({agent("A"), agent("B")}), 1'700'000'000'000ULL);
+// MAIN and CLEANUP share one Fischer turn across pauses and restores; the increment comes once.
+TEST(MatchHost, ACleanupContinuesItsTurnAcrossPauseAndRestore) {
+    Match match(catalog(), host(), settings({agent("A"), agent("B")},
+                                            R"({"initial_ms":10000,"increment_ms":5000,"timeout":"flag"})"),
+                1'700'000'000'000ULL);
     match.start(0);
     // Fill both hands to make reserve gold trigger discretionary return.
     double now = 0;
@@ -298,18 +317,19 @@ TEST(MatchHost, CleanupGetsAFreshAllowanceOnlyOnceAcrossPauseAndRestore) {
     now += 5004;
     match.play_agent(match.job()->id, reserve - choices.begin(), {}, now);
     ASSERT_TRUE(match.episode().legal_choices().front().is_cleanup());
-    EXPECT_EQ(match.clock().remaining_ms(0, now), 5000);
+    // Four 1 ms turns left 29996 ms; this turn's 5000 ms increment, less 5004 ms of MAIN.
+    EXPECT_EQ(match.clock().remaining_ms(0, now), 29'992);
     match.pause(now + 700);
     match.resume(now + 2000);
-    EXPECT_EQ(match.clock().remaining_ms(0, now + 2300), 4000);
+    EXPECT_EQ(match.clock().remaining_ms(0, now + 2300), 28'992);
     const Json log = Json::parse(match.archive_log(now + 2300));
-    EXPECT_EQ(log.at("pending_elapsed_ms").as_uint("pending"), 6004U);
-    auto restored = Match::restore(catalog(), host(), log, 20'000);
+    EXPECT_EQ(log.at("record").at("pending_elapsed_ms").as_uint("pending"), 1000U);
+    auto restored = Match::restore(catalog(), host(), log);
     restored->resume(30'000);
-    EXPECT_EQ(restored->clock().remaining_ms(0, 30'000), 4000);
+    EXPECT_EQ(restored->clock().remaining_ms(0, 30'000), 28'992);
     play_agent_first(*restored, 34'000);
-    EXPECT_EQ(restored->clock().remaining_ms(0, 34'000), 5000);
-    EXPECT_EQ(restored->clock().remaining_ms(1, 34'000), 5000);
+    EXPECT_EQ(restored->clock().remaining_ms(0, 34'000), 24'992);
+    EXPECT_EQ(restored->clock().remaining_ms(1, 34'000), 34'996);
 }
 
 // Other seats see only a concealed report's presence until finish.
@@ -327,9 +347,9 @@ TEST(MatchHost, ConcealedAgentReportsAreWithheldFromOtherSeats) {
                 EXPECT_TRUE(state(match, 0, now).at("thinking").at("live").find("secret"));
                 match.play_agent(job->id, 0, R"({"secret":true})", now);
                 const auto search = [](const Json& log) {
-                    const Json::Array& steps = log.at("steps").as_array("steps");
-                    const auto move = std::find_if(steps.rbegin(), steps.rend(),
-                        [](const Json& step) { return !step.at("search").is_null(); });
+                    const Json::Array& reports = log.at("reports").as_array("reports");
+                    const auto move = std::find_if(reports.rbegin(), reports.rend(),
+                        [](const Json& report) { return !report.at("search").is_null(); });
                     return move->at("search");
                 };
                 EXPECT_FALSE(search(Json::parse(match.export_log(1, now))).find("secret"));
@@ -351,13 +371,20 @@ TEST(MatchHost, ConcealedAgentReportsAreWithheldFromOtherSeats) {
 }
 
 TEST(MatchHost, ArchiveCountsOrdinaryAgentResultsAgainstHumans) {
-    Match match(catalog(), host(), settings({human(), agent("A")}, R"({"kind":"bank","seconds":1})", false),
+    Match match(catalog(), host(), settings({human(), agent("A")}, kOneSecond, false),
                 1'700'000'000'000ULL);
     match.start(0);
     static_cast<void>(match.state(0, std::nullopt, 5000));
     const Json summary = log_summary(Json::parse(match.archive_log(5000)), "test-match-log");
     EXPECT_FALSE(summary.at("ordinary").as_bool("ordinary"));
     EXPECT_THROW(log_summary(Json::parse(match.archive_log(5000)), "other"), std::invalid_argument);
+    Json overplaced = Json::parse(match.archive_log(5000));
+    Json record = overplaced.at("record");
+    Json result = record.at("result");
+    result.set("placements", Json::parse("[1,1,1,1,1]"));
+    record.set("result", result);
+    overplaced.set("record", record);
+    EXPECT_THROW(log_summary(overplaced, "test-match-log"), std::invalid_argument);
     Json ordinary = summary;
     ordinary.set("ordinary", Json(true));
     const Json records = archive_records({summary, ordinary});
@@ -365,12 +392,12 @@ TEST(MatchHost, ArchiveCountsOrdinaryAgentResultsAgainstHumans) {
     EXPECT_EQ(records.as_array("records")[0].at("agent_wins").as_uint("wins"), 1U);
     EXPECT_EQ(records.as_array("records")[0].at("other_finished").as_uint("other"), 1U);
     // An actor seated twice plays one game against the human, whichever of its seats wins.
-    Match table(catalog(), host(), settings({human(), agent("A"), agent("A")}, R"({"kind":"bank","seconds":1})", false),
+    Match table(catalog(), host(), settings({human(), agent("A"), agent("A")}, kOneSecond, false),
                 1'700'000'000'000ULL);
     table.start(0);
     static_cast<void>(table.state(0, std::nullopt, 5000));
     Json shared = log_summary(Json::parse(table.archive_log(5000)), "test-match-log");
-    EXPECT_EQ(shared.at("result").at("winners").as_array("winners").size(), 2U);
+    EXPECT_EQ(shared.at("result").at("placements"), Json::parse("[3,1,1]"));
     shared.set("ordinary", Json(true));
     const Json table_records = archive_records({shared});
     ASSERT_EQ(table_records.as_array("records").size(), 1U);

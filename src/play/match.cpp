@@ -54,50 +54,13 @@ std::string_view status_name(const MatchStatus status) {
     return {};
 }
 
-Json parse_time_control(const Json& raw) {
-    const std::string& kind = raw.at("kind").as_string("time_control kind");
-    if (kind == "bank") {
-        raw.closed({"kind", "seconds"}, "bank time control");
-        return Json(Json::Object{{"kind", "bank"}, {"seconds", raw.at("seconds").as_uint("seconds", 32, true)}});
-    }
-    if (kind != "turn") reject("time_control kind must be turn or bank");
-    raw.closed({"kind", "human_seconds", "agent_seconds", "timeout"}, "fixed time control");
-    const std::string& timeout = raw.at("timeout").as_string("timeout");
-    if (timeout != "flag" && timeout != "forfeit") reject("timeout must be flag or forfeit");
-    return Json(Json::Object{
-        {"kind", "turn"},
-        {"human_seconds", raw.at("human_seconds").as_uint("human_seconds", 32, true)},
-        {"agent_seconds", raw.at("agent_seconds").as_uint("agent_seconds", 32, true)},
-        {"timeout", timeout},
-    });
+std::string duration_text(const std::uint64_t ms) {
+    return ms % 1000 == 0 ? std::to_string(ms / 1000) + " s" : std::to_string(ms) + " ms";
 }
 
-// Fixed CLEANUP renews; only human fixed-time overtime can forfeit.
-TimeControl native_time_control(const MatchSettings& settings) {
-    const Json& raw = settings.time_control;
-    TimeControl control;
-    const bool bank = raw.at("kind").as_string("kind") == "bank";
-    control.kind = bank ? ClockKind::Bank : ClockKind::Turn;
-    for (const Seat& seat : settings.seats) {
-        const bool human = seat.kind == SeatKind::Human;
-        const std::uint64_t seconds = bank ? raw.at("seconds").as_uint("seconds")
-            : raw.at(human ? "human_seconds" : "agent_seconds").as_uint("seconds");
-        control.allowance_ms.push_back(seconds * 1000);
-        control.forfeit_on_timeout.push_back(!bank && human && raw.at("timeout").as_string("timeout") == "forfeit");
-    }
-    return control;
-}
-
-std::string time_control_text(const Json& control) {
-    if (control.at("kind").as_string("kind") == "bank") {
-        return "bank " + std::to_string(control.at("seconds").as_uint("seconds"))
-            + " s each, no increment, out of time loses";
-    }
-    const auto human = control.at("human_seconds").as_uint("seconds");
-    const auto agent = control.at("agent_seconds").as_uint("seconds");
-    const std::string times = human == agent ? std::to_string(human) + " s each"
-        : "human " + std::to_string(human) + " s, agent " + std::to_string(agent) + " s";
-    return times + " per decision, timeout " + control.at("timeout").as_string("timeout");
+std::string time_control_text(const TimeControl& control) {
+    return duration_text(control.initial_ms) + " + " + duration_text(control.increment_ms) + " per turn, "
+        + (control.timeout == TimeoutRule::Eliminate ? "out of time loses" : "late decisions marked");
 }
 
 // UTC conversion without shared C library state.
@@ -138,8 +101,6 @@ std::string game_id_of(const MatchSettings& settings, const std::string& compact
     for (const Seat& seat : settings.seats) id += '-' + seat.identity;
     return id + '-' + std::to_string(settings.seed);
 }
-
-Json optional_json(const std::optional<std::int64_t>& value) { return value ? Json(*value) : Json(); }
 
 // Embed pre-rendered boards without parsing.
 void raw_member(std::string& out, const std::string_view key, const std::string_view raw) {
@@ -255,18 +216,13 @@ MatchSettings parse_settings(const Json& request, const MatchHost& host) {
 }
 
 Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std::string game_id,
-             std::string started_at)
+             std::string started_at, std::shared_ptr<Referee> referee)
     : catalog_(catalog),
       host_(std::move(host)),
       settings_(std::move(settings)),
       game_id_(std::move(game_id)),
       started_at_(std::move(started_at)),
-      setup_seed_(derive64(settings_.seed, kSetupSeedDomain)),
-      episode_seed_(derive64(settings_.seed, kEpisodeSeedDomain)),
-      episode_(std::make_shared<TurnEpisode>(
-          catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies, setup_seed_,
-          episode_seed_)),
-      clock_(native_time_control(settings_)),
+      referee_(std::move(referee)),
       rendered_(settings_.seats.size()),
       move_work_(settings_.seats.size()),
       ponder_work_(settings_.seats.size()) {
@@ -275,32 +231,29 @@ Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, std
 }
 
 Match::Match(const Catalog& catalog, MatchHost host, MatchSettings settings, const std::uint64_t unix_ms)
-    : Match(catalog, std::move(host), std::move(settings), {}, {}) {
-    // New games require equal allowances; replay keeps recorded values.
-    const Json& control = settings_.time_control;
-    if (control.at("kind").as_string("kind") != "bank"
-        && control.at("human_seconds").as_uint("seconds") != control.at("agent_seconds").as_uint("seconds")) {
-        reject("human and agent time must be equal");
-    }
+    : Match(catalog, std::move(host), std::move(settings), {}, {}, nullptr) {
+    referee_ = std::make_shared<Referee>(
+        catalog_,
+        GameSetup{static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies,
+                  derive64(settings_.seed, kSetupSeedDomain), derive64(settings_.seed, kEpisodeSeedDomain)},
+        settings_.time_control);
     const Utc now = utc(unix_ms);
     started_at_ = now.iso;
     game_id_ = game_id_of(settings_, now.compact);
-    record(nullptr);
+    present();
+    history_.push_back(Snapshot{episode().world(), episode().terminal()});
 }
 
-std::unique_ptr<Match> Match::restore(
-    const Catalog& catalog, MatchHost host, const Json& log, const double now_ms) {
+std::unique_ptr<Match> Match::restore(const Catalog& catalog, MatchHost host, const Json& log) {
     if (log.at("log_contract").as_string("log_contract") != host.log_contract) {
         reject("not a " + host.log_contract + " log");
     }
     if (log.at("log_schema").as_string("log_schema") != kMatchLogSchema) {
         reject("not a " + std::string(kMatchLogSchema) + " log");
     }
-    // Require the logged cap; replay verifies game facts.
-    const std::size_t logged_seats = log.at("seats").as_array("seats").size();
-    if (log.at("max_game_plies").as_uint("max_game_plies", 32) != host.game(logged_seats).max_game_plies) {
-        reject("the log was played under a different ply cap");
-    }
+    log.closed({"log_contract", "log_schema", "game_id", "started_at", "seed", "show_analysis", "seats",
+                "conditions", "pauses", "record", "reports"}, "match log");
+    const Json& record = log.at("record");
     Json seats = Json::array();
     for (const Json& logged : log.at("seats").as_array("seats")) {
         if (logged.at("kind").as_string("seat kind") == "human") {
@@ -315,92 +268,47 @@ std::unique_ptr<Match> Match::restore(
             {"kind", "agent"}, {"actor", Json(offered->name)}, {"ponder", logged.at("ponder")}}));
     }
     MatchSettings settings = parse_settings(Json(Json::Object{
-        {"seats", std::move(seats)}, {"time_control", log.at("time_control")},
+        {"seats", std::move(seats)}, {"time_control", record.at("time_control")},
         {"show_analysis", log.at("show_analysis")}, {"seed", log.at("seed")}}), host);
+    // The record proves the game, its clock and its result; the host's cap and seed must match it.
+    std::shared_ptr<Referee> referee = Referee::restore(catalog, record);
+    const TurnEpisode& episode = referee->episode();
+    if (episode.player_count() != settings.seats.size()
+        || episode.max_game_plies() != host.game(settings.seats.size()).max_game_plies) {
+        reject("the log was played under different rules");
+    }
+    if (episode.setup_seed() != derive64(settings.seed, kSetupSeedDomain)
+        || episode.episode_seed() != derive64(settings.seed, kEpisodeSeedDomain)) {
+        reject("the record's seeds are not its match seed's");
+    }
+    // This host ends a game at its first elimination, a timeout.
+    const std::vector<Elimination>& eliminations = referee->eliminations();
+    if (!eliminations.empty()
+        && (eliminations.size() > 1 || eliminations[0].cause != EliminationCause::Timeout
+            || eliminations[0].decision != episode.decided() || !referee->result()
+            || referee->result()->reason != MatchTermination::Ended)) {
+        reject("this host ends the game when a seat runs out of time");
+    }
     std::unique_ptr<Match> match(new Match(
         catalog, std::move(host), std::move(settings), log.at("game_id").as_string("game_id"),
-        log.at("started_at").as_string("started_at")));
+        log.at("started_at").as_string("started_at"), std::move(referee)));
     if (!safe_identity(match->game_id_)) reject("invalid game id");
-    std::vector<RecordedStep> expected;
-    for (const Json& step : log.at("steps").as_array("steps")) {
-        RecordedStep fact;
-        fact.game_ply = static_cast<std::uint32_t>(step.at("game_ply").as_uint("game_ply", 32));
-        fact.actor = static_cast<std::uint8_t>(step.at("actor").as_uint("actor", 8));
-        fact.forced = step.at("forced").as_bool("forced");
-        fact.action_key = step.at("action_key").as_string("action_key");
-        if (!step.at("refill_slot").is_null()) {
-            fact.refill_slot = static_cast<std::uint8_t>(step.at("refill_slot").as_uint("refill_slot", 8));
-        }
-        if (!step.at("refill_card").is_null()) {
-            fact.refill_card = static_cast<std::uint16_t>(step.at("refill_card").as_uint("refill_card", 16));
-        }
-        expected.push_back(std::move(fact));
+    const Json::Array& reports = log.at("reports").as_array("reports");
+    if (reports.size() != episode.decided()) reject("the log reports every decision");
+    for (const Json& report : reports) {
+        report.closed({"search", "ponder"}, "decision reports");
+        match->reports_.push_back({report.at("search"), report.at("ponder")});
+        if (!report.at("search").is_null()) match->last_search_ = report.at("search");
     }
-    TraceReplay verifier(std::move(expected));
-    match->replay(log, now_ms, verifier);
+    match->present();
+    for (std::size_t decision = 0; decision < episode.decided(); ++decision) {
+        match->history_.push_back(Snapshot{episode.decided_world(decision), std::nullopt});
+    }
+    match->history_.push_back(Snapshot{episode.world(), episode.terminal()});
+    match->pauses_ = log.at("pauses").as_uint("pauses");
+    match->status_ = match->referee_->finished() ? MatchStatus::Finished : MatchStatus::Paused;
+    match->touch();
     return match;
-}
-
-void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) {
-    record(&verifier);
-    const Json::Array& logged = log.at("steps").as_array("steps");
-    for (std::size_t index = 0; index < logged.size(); ++index) {
-        if (logged[index].at("forced").as_bool("forced")) continue;
-        const std::string& key = logged[index].at("action_key").as_string("action_key");
-        try {
-            episode_->select(key);
-        } catch (const std::invalid_argument&) {
-            reject("log step " + std::to_string(index + 1) + " is not legal at its position");
-        }
-        record(&verifier);
-        touch();
-    }
-    verifier.finish();
-    for (std::size_t index = 0; index < steps_.size(); ++index) {
-        Json& mine = steps_[index];
-        const Json& theirs = logged[index];
-        for (const std::string_view name : {"elapsed_ms", "overtime", "search", "ponder"}) {
-            mine.set(name, theirs.at(name));
-        }
-        if (!mine.at("forced").as_bool("forced")) {
-            clock_.record(
-                static_cast<std::uint8_t>(mine.at("actor").as_uint("actor", 8)),
-                static_cast<std::uint32_t>(mine.at("game_ply").as_uint("game_ply", 32)),
-                theirs.at("elapsed_ms").as_uint("elapsed_ms"));
-        }
-        if (!mine.at("search").is_null()) last_search_ = mine.at("search");
-    }
-    pauses_ = log.at("pauses").as_uint("pauses");
-    const Json& result = log.at("result");
-    if (episode_->is_terminal()) {
-        const Json final_result = match_result_json(match_result(*episode_->terminal()));
-        if (!result.is_null() && !(result == final_result)) reject("the log's result is not its replayed game's");
-        status_ = MatchStatus::Finished;
-        result_ = final_result;
-        touch();
-        return;
-    }
-    // Restore time since the last decision too.
-    const std::uint8_t actor = episode_->current_player();
-    clock_.run(actor, episode_->game_ply(), now_ms);
-    clock_.stop(now_ms);
-    grant_cleanup();
-    const std::uint64_t pending = log.at("pending_elapsed_ms").as_uint("pending_elapsed_ms");
-    if (static_cast<std::int64_t>(pending) < clock_.used_ms(now_ms)) {
-        reject("pending time precedes the turn's last logged decision");
-    }
-    clock_.record(actor, episode_->game_ply(), pending);
-    if (!result.is_null()) {
-        // The reconstructed clock must prove a pending timeout.
-        const std::optional<MatchResult> timeout = episode_->adjudicate_timeout(clock_, now_ms);
-        const Json expected = timeout ? match_result_json(*timeout) : Json();
-        if (!timeout || !(result == expected)) reject("the log's result is not its replayed game's");
-        status_ = MatchStatus::Finished;
-        result_ = expected;
-    } else {
-        status_ = MatchStatus::Paused;
-    }
-    touch();
 }
 
 // Commands
@@ -408,6 +316,7 @@ void Match::replay(const Json& log, const double now_ms, TraceReplay& verifier) 
 void Match::start(const double now_ms) {
     if (status_ != MatchStatus::Ready) reject("the match has already started");
     status_ = MatchStatus::Running;
+    referee_->run(now_ms);
     advance(now_ms);
 }
 
@@ -415,7 +324,7 @@ void Match::pause(const double now_ms) {
     expire(now_ms);
     if (status_ != MatchStatus::Running) reject("only a running match can pause");
     halt();
-    clock_.stop(now_ms);
+    referee_->stop(now_ms);
     status_ = MatchStatus::Paused;
     ++pauses_;
     touch();
@@ -425,14 +334,17 @@ void Match::resume(const double now_ms) {
     if (status_ != MatchStatus::Paused) reject("only a paused match can resume");
     status_ = MatchStatus::Running;
     error_.clear();
+    referee_->run(now_ms);
     advance(now_ms);
 }
 
 void Match::close(const double now_ms) {
-    halt();
-    clock_.stop(now_ms);
     expire(now_ms);
-    if (status_ == MatchStatus::Running) status_ = MatchStatus::Paused;
+    halt();
+    if (status_ == MatchStatus::Running) {
+        referee_->stop(now_ms);
+        status_ = MatchStatus::Paused;
+    }
     touch();
 }
 
@@ -441,20 +353,16 @@ void Match::play(const std::string_view action_key, const std::uint64_t submitte
     if (status_ != MatchStatus::Running) reject("the match is not running");
     // Keys recur; revision binds the actual decision.
     if (submitted != revision()) reject("the decision has changed since this action was composed");
-    const std::uint8_t actor = episode_->current_player();
+    const std::uint8_t actor = episode().current_player();
     if (settings_.seats[actor].kind != SeatKind::Human) reject("it is not a human seat's turn");
-    // Reject invalid keys before touching clock or ponder job.
-    const auto& choices = episode_->legal_choices();
-    std::size_t index;
-    try {
-        index = &find_choice(choices, action_key) - choices.data();
-    } catch (const std::invalid_argument&) {
-        reject("illegal action for this decision");
+    // A refused key changes neither the game nor the ponder job.
+    if (const std::optional<Refusal> refusal = referee_->submit(actor, revision(), action_key, now_ms)) {
+        reject(*refusal == Refusal::IllegalKey ? std::string("illegal action for this decision")
+                                               : "the referee refused the action: " + std::string(refusal_name(*refusal)));
     }
     Json ponder = !live_.is_null() && live_.at("kind").as_string("kind") == "ponder" ? std::move(live_) : Json();
-    const bool overtime = clock_.expired(now_ms);
     halt();
-    apply_choice(index, decided(now_ms), Json(), std::move(ponder), overtime);
+    decided(Json(), std::move(ponder));
     advance(now_ms);
 }
 
@@ -469,8 +377,8 @@ void Match::analyze(const std::optional<std::size_t> position) {
     if (!position) return;
     // Review replays a fresh episode instead of rewinding live play.
     review_episode_ = std::make_shared<TurnEpisode>(
-        catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies, setup_seed_,
-        episode_seed_);
+        catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies,
+        episode().setup_seed(), episode().episode_seed());
     for (const Json& step : steps_) {
         if (!step.at("forced").as_bool("forced") && step.at("history_index").as_uint("history_index") <= *position) {
             review_episode_->select(std::string_view(step.at("action_key").as_string("action_key")));
@@ -492,7 +400,9 @@ void Match::analyze(const std::optional<std::size_t> position) {
 
 std::shared_ptr<const TurnEpisode> Match::job_episode() const {
     if (!job_) throw std::logic_error("no job is due");
-    return job_->kind == JobKind::Review ? review_episode_ : episode_;
+    if (job_->kind == JobKind::Review) return review_episode_;
+    // Share the referee's ownership so the episode outlives a replaced match.
+    return std::shared_ptr<const TurnEpisode>(referee_, &referee_->episode());
 }
 
 void Match::publish(const std::uint64_t job, const std::string_view report, const std::uint64_t simulations) {
@@ -533,21 +443,23 @@ void Match::play_agent(
         throw std::logic_error("only a current move job selects");
     }
     const Job finished = *job_;
-    if (choice >= episode_->legal_choices().size()) reject("agent selection is not a legal choice");
+    if (choice >= episode().legal_choices().size()) reject("agent selection is not a legal choice");
     // Parse before ending the job so malformed reports can fail it.
     Json search = report ? agent_report(finished, *report) : Json();
     halt();
-    const std::int64_t elapsed = decided(now_ms);
+    if (referee_->submit_index(finished.seat, revision(), choice, now_ms)) {
+        throw std::logic_error("the referee refused a current move job");
+    }
     if (report) {
         // root_visits can include inherited tree visits, unlike simulations spent.
         search.set("simulations", Json(move_work_[finished.seat]));
         search.set("pondered_simulations", Json(ponder_work_[finished.seat]));
-        search.set("think_ms", Json(elapsed));
+        search.set("think_ms", Json(referee_->elapsed_ms(referee_->decision() - 1)));
     }
     last_search_ = search;
     move_work_[finished.seat] = 0;
     ponder_work_[finished.seat] = 0;
-    apply_choice(choice, elapsed, std::move(search), Json(), false);
+    decided(std::move(search), Json());
     advance(now_ms);
 }
 
@@ -556,7 +468,7 @@ void Match::fail(const std::uint64_t job, const std::string_view error, const do
     halt();
     error_ = "agent failed: " + std::string(error);
     if (status_ == MatchStatus::Running) {
-        clock_.stop(now_ms);
+        referee_->stop(now_ms);
         status_ = MatchStatus::Paused;
     }
     touch();
@@ -585,15 +497,11 @@ bool Match::current_job(const std::uint64_t id, const double now_ms) {
     return job_.has_value();
 }
 
+// This host ends the game when a seat runs out of time.
 void Match::expire(const double now_ms) {
-    if (status_ != MatchStatus::Running) return;
-    const std::optional<MatchResult> result = episode_->adjudicate_timeout(clock_, now_ms);
-    if (!result) return;
-    halt();
-    clock_.stop(now_ms);
-    status_ = MatchStatus::Finished;
-    result_ = match_result_json(*result);
-    touch();
+    if (status_ != MatchStatus::Running || !referee_->adjudicate(now_ms)) return;
+    referee_->end(now_ms);
+    advance(now_ms);
 }
 
 void Match::halt() {
@@ -601,25 +509,14 @@ void Match::halt() {
     thinking_since_.reset();
 }
 
-// Renew only exposed CLEANUP, before restoring its time.
-void Match::grant_cleanup() {
-    if (clock_.control().kind == ClockKind::Turn
-        && !episode_->is_terminal() && episode_->world().phase == DecisionPhase::Cleanup) {
-        clock_.renew_turn_allowance();
-    }
-}
-
 void Match::advance(const double now_ms) {
-    if (episode_->is_terminal()) {
+    if (referee_->finished()) {
         halt();
-        clock_.stop(now_ms);
         status_ = MatchStatus::Finished;
-        result_ = match_result_json(match_result(*episode_->terminal()));
         touch();
         return;
     }
-    const std::uint8_t actor = episode_->current_player();
-    clock_.run(actor, episode_->game_ply(), now_ms);
+    const std::uint8_t actor = episode().current_player();
     if (!job_) {
         if (settings_.seats[actor].kind == SeatKind::Agent) {
             launch(JobKind::Move, actor, now_ms);
@@ -644,7 +541,7 @@ bool Match::concealed_actor(const State& state, const std::uint8_t seat) const {
 
 void Match::launch(
     const JobKind kind, const std::uint8_t seat, const double now_ms, const std::optional<std::size_t> position) {
-    const TurnEpisode& episode = kind == JobKind::Review ? *review_episode_ : *episode_;
+    const TurnEpisode& episode = kind == JobKind::Review ? *review_episode_ : this->episode();
     const std::uint8_t actor = episode.current_player();
     job_ = Job{next_job_++, kind, seat, actor, revision(), position,
                concealed_actor(episode.world().state, actor)};
@@ -652,27 +549,19 @@ void Match::launch(
     if (kind == JobKind::Move) thinking_since_ = now_ms;
 }
 
-std::int64_t Match::decided(const double now_ms) {
-    clock_.stop(now_ms);
-    return clock_.used_ms(now_ms);
-}
-
-void Match::apply_choice(
-    const std::size_t index, const std::int64_t elapsed_ms, Json search, Json ponder, const bool overtime) {
-    episode_->select(index);
-    record(nullptr, elapsed_ms, std::move(search), std::move(ponder), overtime);
-    grant_cleanup();
+void Match::decided(Json search, Json ponder) {
+    reports_.push_back({std::move(search), std::move(ponder)});
+    present();
+    history_.push_back(Snapshot{episode().world(), episode().terminal()});
     live_ = Json();
     touch();
 }
 
-void Match::record(
-    TraceReplay* verifier, const std::optional<std::int64_t> elapsed_ms, Json search, Json ponder,
-    const bool overtime) {
-    episode_->drain_trace(trace_);
-    if (verifier) verifier->verify(trace_);
-    for (std::size_t position = 0; position < trace_.size(); ++position) {
-        const TurnTraceStep& step = trace_[position];
+// A decision's chosen step carries its referee time and reports; history_index is the position
+// each step leads to.
+void Match::present() {
+    referee_->drain_trace(trace_);
+    for (const TurnTraceStep& step : trace_) {
         const TurnChoice& choice = step.choice;
         if (choice.is_main()
             && (choice.family() == PrimaryFamily::BuyVisible
@@ -682,7 +571,8 @@ void Match::record(
         if (const auto noble = choice.noble_slot(); noble && step.noble_ids[*noble]) {
             nobles_[step.actor].push_back(*step.noble_ids[*noble]);
         }
-        const bool chosen = position == 0 && !step.forced;
+        const bool chosen = !step.forced;
+        if (chosen) ++presented_;
         std::string text = choice_text(choice, catalog_, step.noble_ids);
         if (step.refill_card) text += "; market refilled with card #" + std::to_string(*step.refill_card);
         steps_.push_back(Json(Json::Object{
@@ -696,14 +586,13 @@ void Match::record(
             {"refill_slot", step.refill_slot ? Json(*step.refill_slot) : Json()},
             {"refill_card", step.refill_card ? Json(*step.refill_card) : Json()},
             {"text", Json(std::move(text))},
-            {"elapsed_ms", chosen ? optional_json(elapsed_ms) : Json()},
-            {"overtime", Json(chosen && overtime)},
-            {"search", chosen ? std::move(search) : Json()},
-            {"ponder", chosen ? std::move(ponder) : Json()},
-            {"history_index", Json(static_cast<std::uint64_t>(history_.size()))},
+            {"elapsed_ms", chosen ? Json(referee_->elapsed_ms(presented_ - 1)) : Json()},
+            {"overtime", Json(chosen && referee_->overtime(presented_ - 1))},
+            {"search", chosen ? reports_[presented_ - 1].search : Json()},
+            {"ponder", chosen ? reports_[presented_ - 1].ponder : Json()},
+            {"history_index", Json(static_cast<std::uint64_t>(presented_))},
         }));
     }
-    history_.push_back(Snapshot{episode_->world(), episode_->terminal()});
 }
 
 // Views
@@ -751,9 +640,9 @@ Json Match::settings_value() const {
         {"game_id", Json(game_id_)},
         {"started_at", Json(started_at_)},
         {"seed", Json(std::to_string(settings_.seed))},
-        {"setup_seed", Json(std::to_string(setup_seed_))},
-        {"episode_seed", Json(std::to_string(episode_seed_))},
-        {"time_control", settings_.time_control},
+        {"setup_seed", Json(std::to_string(episode().setup_seed()))},
+        {"episode_seed", Json(std::to_string(episode().episode_seed()))},
+        {"time_control", time_control_json(settings_.time_control)},
         {"show_analysis", Json(settings_.show_analysis)},
     });
 }
@@ -775,15 +664,15 @@ Json Match::seats_value() const {
 }
 
 Json Match::clock_value(const double now_ms) const {
+    const GameClock& clock = this->clock();
     Json remaining = Json::array();
     for (std::uint8_t seat = 0; seat < settings_.seats.size(); ++seat) {
-        remaining.push(Json(static_cast<std::int64_t>(clock_.remaining_ms(seat, now_ms))));
+        remaining.push(Json(clock.remaining_ms(seat, now_ms)));
     }
-    const std::optional<std::uint8_t> actor = clock_.actor();
+    const std::optional<std::uint8_t> actor = clock.actor();
     return Json(Json::Object{
-        {"kind", settings_.time_control.at("kind")},
         {"actor", actor ? Json(*actor) : Json()},
-        {"running", Json(clock_.running())},
+        {"running", Json(clock.running())},
         {"remaining_ms", std::move(remaining)},
     });
 }
@@ -833,8 +722,8 @@ std::string Match::state(
     member(out, "clock", clock_value(now_ms));
     member(out, "thinking", thinking_value(perspective, now_ms));
     if (since && *since == version_) return out + '}';
-    const std::uint8_t actor = episode_->current_player();
-    const bool to_move = status_ == MatchStatus::Running && !episode_->is_terminal() && actor == perspective
+    const std::uint8_t actor = episode().current_player();
+    const bool to_move = status_ == MatchStatus::Running && !episode().is_terminal() && actor == perspective
         && settings_.seats[actor].kind == SeatKind::Human;
     member(out, "revision", Json(revision()));
     member(out, "status", Json(status_name(status_)));
@@ -844,10 +733,10 @@ std::string Match::state(
     member(out, "seats", seats_value());
     member(out, "conditions", game().conditions);
     member(out, "max_game_plies", Json(game().max_game_plies));
-    raw_member(out, "board", board_json(episode_->view(perspective), catalog_, episode_->terminal()));
-    raw_member(out, "choices", to_move ? choices_json(episode_->legal_choices(), episode_->world().state)
+    raw_member(out, "board", board_json(episode().view(perspective), catalog_, episode().terminal()));
+    raw_member(out, "choices", to_move ? choices_json(episode().legal_choices(), episode().world().state)
                                    : std::string("[]"));
-    raw_member(out, "takes", to_move ? token_takes_json(episode_->world()) : std::string("[]"));
+    raw_member(out, "takes", to_move ? token_takes_json(episode().world()) : std::string("[]"));
     member(out, "last_search", visible_report(last_search_, perspective));
     out += R"(,"log":)";
     append_steps(out, perspective);
@@ -858,35 +747,37 @@ std::string Match::state(
     }
     raw_member(out, "history", history + ']');
     member(out, "pauses", Json(pauses_));
-    member(out, "result", result_);
+    member(out, "result", result_value());
     return out + '}';
 }
 
+Json Match::result_value() const {
+    return referee_->result() ? match_result_json(*referee_->result()) : Json();
+}
+
+// The referee's record proves the game; the host adds seats, settings and reports.
 std::string Match::log_value(const std::optional<std::uint8_t> perspective, const double now_ms) const {
-    Json log(Json::Object{
+    Json::Array reports;
+    reports.reserve(reports_.size());
+    const auto shown = [&](const Json& report) {
+        return !perspective || status_ == MatchStatus::Finished ? report : visible_report(report, *perspective);
+    };
+    for (const Reports& entry : reports_) {
+        reports.push_back(Json(Json::Object{{"search", shown(entry.search)}, {"ponder", shown(entry.ponder)}}));
+    }
+    return Json(Json::Object{
         {"log_contract", Json(host_.log_contract)},
         {"log_schema", Json(kMatchLogSchema)},
-        {"game_contract", Json(game_contract(static_cast<std::uint8_t>(settings_.seats.size())))},
-        {"candidate_contract", Json(kStagedActionContract)},
-        {"catalog", Json(Json::Object{
-            {"contract", Json(catalog_.contract())}, {"payload_sha256", Json(catalog_.payload_sha256())}})},
-        {"max_game_plies", Json(game().max_game_plies)},
-        {"seed_domains", Json(Json::Object{
-            {"setup_seed", Json(kSetupSeedDomain)}, {"episode_seed", Json(kEpisodeSeedDomain)}})},
-    });
-    const Json settings = settings_value();
-    for (const auto& [key, value] : settings.as_object("settings")) log.set(key, value);
-    log.set("seats", seats_value());
-    log.set("conditions", game().conditions);
-    log.set("pauses", Json(pauses_));
-    std::string out = log.dump();
-    out.pop_back();
-    out += R"(,"steps":)";
-    append_steps(out, perspective);
-    member(out, "pending_elapsed_ms", episode_->is_terminal() ? Json() : Json(clock_.used_ms(now_ms)));
-    member(out, "result", result_);
-    out += '}';
-    return out;
+        {"game_id", Json(game_id_)},
+        {"started_at", Json(started_at_)},
+        {"seed", Json(std::to_string(settings_.seed))},
+        {"show_analysis", Json(settings_.show_analysis)},
+        {"seats", seats_value()},
+        {"conditions", game().conditions},
+        {"pauses", Json(pauses_)},
+        {"record", referee_->record(now_ms)},
+        {"reports", Json(std::move(reports))},
+    }).dump();
 }
 
 std::string Match::export_log(const std::uint8_t perspective, const double now_ms) {
@@ -903,8 +794,8 @@ std::string Match::export_text(const std::uint8_t perspective, const double) {
     std::string title;
     for (std::size_t seat = 0; seat < names.size(); ++seat) title += (seat ? " vs " : "") + names[seat];
     std::string out = "Splendor: " + title + "\n";
-    out += "seed " + std::to_string(settings_.seed) + " (setup " + std::to_string(setup_seed_) + ", episode "
-        + std::to_string(episode_seed_) + "); " + time_control_text(settings_.time_control)
+    out += "seed " + std::to_string(settings_.seed) + " (setup " + std::to_string(episode().setup_seed())
+        + ", episode " + std::to_string(episode().episode_seed()) + "); " + time_control_text(settings_.time_control)
         + "; analysis shown during play: " + (settings_.show_analysis ? "yes" : "no") + "; pauses "
         + std::to_string(pauses_) + "\n";
     for (const Json& step : steps_) {
@@ -921,23 +812,24 @@ std::string Match::export_text(const std::uint8_t perspective, const double) {
         out += "Turn " + std::to_string(step.at("game_ply").as_uint("game_ply") + 1) + ' '
             + names[step.at("actor").as_uint("actor")] + ": " + step.at("text").as_string("text") + note + "\n";
     }
-    if (!result_.is_null()) {
-        const auto& winners = result_.at("winners").as_array("winners");
+    if (const std::optional<MatchResult>& result = referee_->result()) {
+        const auto places = match_placements(*result);
         std::string outcome;
-        if (winners.empty()) {
-            outcome = "no winner";
-        } else {
-            for (std::size_t index = 0; index < winners.size(); ++index) {
-                outcome += (index ? " and " : "") + names[winners[index].as_uint("winner")];
-            }
-            outcome += winners.size() == 1 ? " wins" : " share the win";
+        std::size_t first = 0;
+        for (std::size_t seat = 0; seat < names.size(); ++seat) {
+            if (places[seat] == 1) outcome += (first++ ? " and " : "") + names[seat];
+        }
+        outcome += first == 1 ? " wins" : " share first place";
+        for (const Elimination& elimination : referee_->eliminations()) {
+            outcome += "; " + names[elimination.seat] + " eliminated ("
+                + std::string(elimination_cause_name(elimination.cause)) + ")";
         }
         std::string prestige;
-        for (const Json& value : result_.at("final_prestige").as_array("final_prestige")) {
-            prestige += (prestige.empty() ? "" : "-") + std::to_string(value.as_uint("prestige"));
+        for (std::size_t seat = 0; seat < names.size(); ++seat) {
+            prestige += (seat ? "-" : "") + std::to_string(result->final_prestige[seat]);
         }
-        out += "Result: " + outcome + " (" + result_.at("reason").as_string("reason") + ", prestige " + prestige
-            + ")\n";
+        out += "Result: " + outcome + " (" + std::string(match_termination_name(result->reason)) + ", prestige "
+            + prestige + ")\n";
     }
     return out;
 }
@@ -948,17 +840,23 @@ Json log_summary(const Json& log, const std::string_view log_contract) {
     if (log.at("log_contract").as_string("log_contract") != log_contract) {
         reject("not a " + std::string(log_contract) + " log");
     }
-    const Json& result = log.at("result");
+    const Json& record = log.at("record");
+    const Json& result = record.at("result");
     // Validate before aggregation so errors identify the archive file.
+    const Json::Array& logged_seats = log.at("seats").as_array("seats");
+    if (logged_seats.size() < kMinPlayers || logged_seats.size() > kMaxPlayers) reject("player count is unsupported");
     if (!result.is_null()) {
-        for (const Json& winner : result.at("winners").as_array("winners")) {
-            winner.as_uint("winner", 3);
+        const Json::Array& places = result.at("placements").as_array("placements");
+        if (places.size() != logged_seats.size()) reject("a result places every seat");
+        for (const Json& place : places) {
+            const std::uint64_t value = place.as_uint("placement", 3);
+            if (value == 0 || value > places.size()) reject("placements run from one to the seat count");
         }
     }
     bool human = false;
     bool agent = false;
     Json seats = Json::array();
-    for (const Json& seat : log.at("seats").as_array("seats")) {
+    for (const Json& seat : logged_seats) {
         const std::string& kind = seat.at("kind").as_string("kind");
         seat.at("seat").as_uint("seat", 3);
         if (kind == "agent") seat.at("identity").as_string("identity");
@@ -968,16 +866,15 @@ Json log_summary(const Json& log, const std::string_view log_contract) {
             {"seat", seat.at("seat")}, {"kind", Json(kind)}, {"name", seat.at("name")},
             {"identity", seat.at("identity")}, {"actor", seat.at("actor")}}));
     }
-    std::uint64_t decisions = 0;
-    for (const Json& step : log.at("steps").as_array("steps")) decisions += step.at("forced").as_bool("forced") ? 0 : 1;
+    const std::uint64_t decisions = record.at("decisions").as_array("decisions").size();
     const bool show_analysis = log.at("show_analysis").as_bool("show_analysis");
     const bool ordinary = !result.is_null() && human && agent && !show_analysis
-        && result.at("reason").as_string("reason") != "timeout";
+        && record.at("eliminations").as_array("eliminations").empty();
     return Json(Json::Object{
         {"game_id", log.at("game_id")},
         {"started_at", log.at("started_at")},
         {"seats", std::move(seats)},
-        {"time_control", log.at("time_control")},
+        {"time_control", record.at("time_control")},
         {"show_analysis", Json(show_analysis)},
         {"decisions", Json(decisions)},
         {"result", result},
@@ -1010,8 +907,9 @@ Json archive_records(const Json::Array& summaries) {
         SeatMask winners = 0;
         SeatMask humans = 0;
         if (!result.is_null()) {
-            for (const Json& winner : result.at("winners").as_array("winners")) {
-                winners = static_cast<SeatMask>(winners | (1U << winner.as_uint("winner", 3)));
+            const Json::Array& places = result.at("placements").as_array("placements");
+            for (std::size_t seat = 0; seat < places.size(); ++seat) {
+                if (places[seat].as_uint("placement", 3) == 1) winners = static_cast<SeatMask>(winners | (1U << seat));
             }
         }
         for (const Json& seat : seats) {
@@ -1019,7 +917,7 @@ Json archive_records(const Json::Array& summaries) {
                 humans = static_cast<SeatMask>(humans | (1U << seat.at("seat").as_uint("seat", 3)));
             }
         }
-        // Count repeated identities once; any win counts unless a human wins.
+        // Count repeated identities once; first place counts as a win unless a human shares it.
         std::vector<std::pair<const Json*, SeatMask>> identities;
         for (const Json& seat : seats) {
             if (seat.at("kind").as_string("kind") != "agent") continue;

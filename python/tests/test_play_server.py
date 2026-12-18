@@ -11,7 +11,7 @@ import urllib.request
 import pytest
 
 HUMAN = {"kind": "human"}
-TURN = {"kind": "turn", "human_seconds": 600, "agent_seconds": 600, "timeout": "forfeit"}
+CLOCK = {"initial_ms": 600_000, "increment_ms": 10_000, "timeout": "eliminate"}
 
 
 def _get(url: str) -> dict:
@@ -71,7 +71,7 @@ def _paused_game(url: str, time_control: dict) -> dict:
 
 @pytest.fixture(scope="module")
 def paused_log(board_url: str) -> dict:
-    return _paused_game(board_url, TURN)
+    return _paused_game(board_url, CLOCK)
 
 
 def test_an_agent_answers_each_human_move_with_its_reported_search(
@@ -80,13 +80,13 @@ def test_an_agent_answers_each_human_move_with_its_reported_search(
     archived = json.loads((board_archive / f"{paused_log['game_id']}.json").read_text())
     for log in (paused_log, archived):
         assert [seat["kind"] for seat in log["seats"]] == ["human", "agent"]
-        assert log["log_schema"] == "splendor-match-log-v1"
-        moves = [step for step in log["steps"] if step["actor"] == 1 and not step["forced"]]
-        assert len(moves) == 3
-        for step in moves:
-            assert step["search"]["kind"] == "move" and step["search"]["seat"] == 1
+        assert log["log_schema"] == "splendor-match-log-v2"
+        searches = [report["search"] for report in log["reports"] if report["search"]]
+        assert len(searches) == 3
+        for search in searches:
+            assert search["kind"] == "move" and search["seat"] == 1
     # Archives keep reports that seat exports redact.
-    for mine, theirs in zip(paused_log["steps"], archived["steps"], strict=True):
+    for mine, theirs in zip(paused_log["reports"], archived["reports"], strict=True):
         if theirs["search"] is None:
             continue
         assert theirs["search"]["simulations"] >= 1
@@ -101,27 +101,28 @@ def test_an_exact_log_restarts_paused_with_its_reports(board_url, paused_log) ->
     state = _get(board_url + "api/state")
     assert state["status"] == "paused"
     restored = _get(board_url + "api/export.json")
-    assert restored["steps"] == paused_log["steps"]
-    assert restored["pending_elapsed_ms"] >= paused_log["pending_elapsed_ms"]
+    assert restored["record"] == paused_log["record"]
+    assert restored["reports"] == paused_log["reports"]
 
 
-def test_a_replayed_step_cannot_claim_another_seat(board_url, paused_log) -> None:
+def test_a_forged_record_does_not_restore(board_url, paused_log) -> None:
     forged = copy.deepcopy(paused_log)
-    forged["steps"][0]["actor"] = 1
+    forged["record"]["decisions"][0] = "main|pass_forced|d=0,0,0,0,0,0|p=0,0,0,0,0,0|z=none"
     status, body = _post(board_url + "api/restore", {"log": forged})
-    assert status == 409 and "replay" in body["error"]
+    assert status == 409 and "not legal" in body["error"]
 
 
-def test_a_spent_bank_loses_on_time_for_that_seat_alone(board_url) -> None:
-    match = _new_match(board_url, [HUMAN, _agent(board_url)], {"kind": "bank", "seconds": 1})
+def test_running_out_of_time_eliminates_that_seat_and_ends_the_game(board_url) -> None:
+    clock = {"initial_ms": 1_000, "increment_ms": 0, "timeout": "eliminate"}
+    match = _new_match(board_url, [HUMAN, _agent(board_url)], clock)
     state = _until(lambda state: state["status"] == "finished", board_url, f"?match={match}")
-    assert state["result"]["reason"] == "timeout"
-    assert state["result"]["winners"] == [1] and state["result"]["timed_out_seat"] == 0
+    assert state["result"]["reason"] == "ended"
+    assert state["result"]["eliminated"] == [0] and state["result"]["placements"] == [2, 1]
 
 
 def test_agents_play_each_other_and_a_finished_game_analyzes_review(short_board_url) -> None:
     url = short_board_url
-    match = _new_match(url, [_agent(url), _agent(url)], TURN)
+    match = _new_match(url, [_agent(url), _agent(url)], CLOCK)
     state = _until(lambda state: state["status"] == "finished", url, f"?match={match}")
     assert state["result"]["reason"] == "max_game_plies"
     assert all(step["search"] for step in state["log"] if not step["forced"])
@@ -135,7 +136,7 @@ def test_agents_play_each_other_and_a_finished_game_analyzes_review(short_board_
 def test_agents_that_only_decide_play_without_reports(short_board_url) -> None:
     url = short_board_url
     silent = _agent(url, ponder=True, actor=1)
-    match = _new_match(url, [silent, HUMAN, silent], TURN)
+    match = _new_match(url, [silent, HUMAN, silent], CLOCK)
     for _ in range(2):
         state = _until(lambda state: state["choices"], url, f"?match={match}&seat=1")
         body = {"match_id": match, "key": state["choices"][0]["key"], "revision": state["revision"]}
@@ -148,7 +149,7 @@ def test_agents_that_only_decide_play_without_reports(short_board_url) -> None:
 
 
 def test_humans_share_a_board_from_their_own_perspectives(board_url) -> None:
-    match = _new_match(board_url, [HUMAN, HUMAN], TURN)
+    match = _new_match(board_url, [HUMAN, HUMAN], CLOCK)
     for revision in range(4):
         actor = _get(board_url + f"api/state?match={match}")["board"]["current_player"]
         other = _get(board_url + f"api/state?match={match}&seat={1 - actor}")
@@ -178,7 +179,7 @@ def test_archive_save_failure_keeps_the_pending_decision(human_match):
     state = json.loads(match.state(0, None))
     assert state["status"] == "running"
     saved = json.loads(archive.load(match.game_id))
-    assert saved["steps"] == state["log"]
+    assert saved["record"]["decisions"] == [step["action_key"] for step in state["log"] if not step["forced"]]
     assert saved["game_id"] == match.game_id
 
 
@@ -187,7 +188,8 @@ def test_unreadable_game_does_not_break_archive_records(tmp_path, paused_log):
 
     archive = Archive(tmp_path, log_contract=MATCH_LOG_SCHEMA)
     archive.save("valid", json.dumps(paused_log))
-    archive.save("bad", json.dumps({**paused_log, "result": {"reason": "timeout", "winners": "bad"}}))
+    unplaced = {**paused_log["record"], "result": {"reason": "ended", "placements": "bad"}}
+    archive.save("bad", json.dumps({**paused_log, "record": unplaced}))
     listing = json.loads(archive.listing())
     assert listing["games"][0]["game_id"] == paused_log["game_id"]
     assert "unreadable" in listing["games"][1]

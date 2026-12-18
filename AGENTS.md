@@ -19,6 +19,10 @@ host's Python driver (`python/splendor_play`).
 - **One engine for referee and participants.** Knowledge crosses a process boundary only
   as the versioned observation and record encodings, which decode, validated, to the same
   engine values. Hosts and arenas compose the engine and add no rules.
+- **One referee, policy-free.** `Referee` alone keeps time, eliminations, results and
+  records; hosts compose it. What an elimination means for further play (an automatic
+  player, ending the game) is the caller's policy, never the engine's. `ctest` checks
+  module boundaries (`cmake/check_boundaries.cmake`).
 - **Trusted fast paths** stay in `splendor/detail/` and trust only engine-produced inputs.
 - **Fast paths stay native.** No Python object per choice or per state on any bulk path;
   expose buffers. Measure engine changes with `benchmarks/playout_benchmark.cpp`; a

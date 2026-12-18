@@ -8,41 +8,21 @@ std::string_view match_termination_name(const MatchTermination reason) {
     switch (reason) {
         case MatchTermination::TargetScoreEqualTurns: return "target_score_equal_turns";
         case MatchTermination::MaxGamePlies: return "max_game_plies";
-        case MatchTermination::Timeout: return "timeout";
+        case MatchTermination::Ended: return "ended";
     }
     throw std::invalid_argument("unknown match termination");
 }
 
-MatchResult match_result(const TerminalFacts& terminal) {
-    return {
-        terminal.reason == TerminalReason::TargetScoreEqualTurns
-            ? MatchTermination::TargetScoreEqualTurns : MatchTermination::MaxGamePlies,
-        terminal.player_count, terminal.winners, terminal.final_prestige,
-        terminal.purchased_cards, std::nullopt};
+MatchTermination match_termination(const TerminalReason reason) noexcept {
+    return reason == TerminalReason::TargetScoreEqualTurns
+        ? MatchTermination::TargetScoreEqualTurns : MatchTermination::MaxGamePlies;
 }
 
-Json match_result_json(const MatchResult& result) {
-    Json::Array winners, prestige, purchased;
-    for (std::uint8_t seat = 0; seat < result.player_count; ++seat) {
-        if (contains(result.winners, seat)) winners.emplace_back(seat);
-        prestige.emplace_back(result.final_prestige[seat]);
-        purchased.emplace_back(result.purchased_cards[seat]);
-    }
-    return Json(Json::Object{
-        {"reason", Json(match_termination_name(result.reason))},
-        {"winners", Json(std::move(winners))},
-        {"final_prestige", Json(std::move(prestige))},
-        {"purchased_cards", Json(std::move(purchased))},
-        {"timed_out_seat", result.timed_out_seat ? Json(*result.timed_out_seat) : Json()},
-    });
-}
-
-MatchResult timeout_result(const State& state, const std::uint8_t loser) {
-    if (loser >= state.player_count) throw std::invalid_argument("timeout seat is out of range");
-    const auto seated = static_cast<SeatMask>((1U << state.player_count) - 1);
-    MatchResult result{
-        MatchTermination::Timeout, state.player_count,
-        static_cast<SeatMask>(seated & ~(1U << loser)), {}, {}, loser};
+MatchResult match_result(
+    const State& state,
+    const MatchTermination reason,
+    const std::array<std::uint8_t, kMaxPlayers>& eliminated) {
+    MatchResult result{reason, state.player_count, {}, {}, eliminated};
     for (std::size_t seat = 0; seat < state.player_count; ++seat) {
         result.final_prestige[seat] = state.players[seat].prestige;
         result.purchased_cards[seat] = state.players[seat].purchased_cards;
@@ -50,28 +30,18 @@ MatchResult timeout_result(const State& state, const std::uint8_t loser) {
     return result;
 }
 
-std::optional<MatchResult> adjudicate_timeout(
-    const GameClock& clock, const State& state, const double now_ms) {
-    const auto actor = clock.actor();
-    if (!actor || !clock.loses_on_time(*actor) || !clock.expired(now_ms)) return std::nullopt;
-    if (*actor != state.current_player) {
-        throw std::logic_error("match clock does not belong to the pending actor");
-    }
-    return timeout_result(state, *actor);
-}
-
 std::array<std::uint8_t, kMaxPlayers> match_placements(const MatchResult& result) {
     if (!supported_player_count(result.player_count)) throw std::invalid_argument("player count is unsupported");
+    // Larger stands higher: never eliminated above any elimination, later above earlier.
+    const auto standing = [&](const std::size_t seat) {
+        return result.eliminated[seat] == 0 ? kMaxPlayers + 1U : static_cast<unsigned>(result.eliminated[seat]);
+    };
     const auto ahead = [&](const std::size_t seat, const std::size_t other) {
-        switch (result.reason) {
-            case MatchTermination::TargetScoreEqualTurns:
-                return result.final_prestige[seat] > result.final_prestige[other]
-                    || (result.final_prestige[seat] == result.final_prestige[other]
-                        && result.purchased_cards[seat] < result.purchased_cards[other]);
-            case MatchTermination::MaxGamePlies: return false;
-            case MatchTermination::Timeout: return result.timed_out_seat == other && seat != other;
+        if (standing(seat) != standing(other)) return standing(seat) > standing(other);
+        if (result.final_prestige[seat] != result.final_prestige[other]) {
+            return result.final_prestige[seat] > result.final_prestige[other];
         }
-        throw std::invalid_argument("unknown match termination");
+        return result.purchased_cards[seat] < result.purchased_cards[other];
     };
     std::array<std::uint8_t, kMaxPlayers> places{};
     for (std::size_t seat = 0; seat < result.player_count; ++seat) {
@@ -79,6 +49,28 @@ std::array<std::uint8_t, kMaxPlayers> match_placements(const MatchResult& result
         for (std::size_t other = 0; other < result.player_count; ++other) places[seat] += ahead(other, seat);
     }
     return places;
+}
+
+Json match_result_json(const MatchResult& result) {
+    const auto places = match_placements(result);
+    Json::Array prestige, purchased, eliminated, placements;
+    for (std::uint8_t seat = 0; seat < result.player_count; ++seat) {
+        prestige.emplace_back(result.final_prestige[seat]);
+        purchased.emplace_back(result.purchased_cards[seat]);
+        placements.emplace_back(places[seat]);
+    }
+    for (std::uint8_t order = 1; order <= result.player_count; ++order) {
+        for (std::uint8_t seat = 0; seat < result.player_count; ++seat) {
+            if (result.eliminated[seat] == order) eliminated.emplace_back(seat);
+        }
+    }
+    return Json(Json::Object{
+        {"reason", Json(match_termination_name(result.reason))},
+        {"final_prestige", Json(std::move(prestige))},
+        {"purchased_cards", Json(std::move(purchased))},
+        {"eliminated", Json(std::move(eliminated))},
+        {"placements", Json(std::move(placements))},
+    });
 }
 
 }  // namespace splendor

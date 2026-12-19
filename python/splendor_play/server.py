@@ -10,7 +10,7 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlparse
 
 from splendor_game import Catalog
@@ -25,6 +25,8 @@ _CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".glb": "model/gltf-binary",
+    ".map": "application/json",
 }
 _ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 # Restored logs include search reports.
@@ -36,15 +38,17 @@ def _open_asset(path: str, flags: int) -> int:
 
 
 
-def _assets(static: Path) -> dict[str, tuple[Path, str]]:
-    """Top-level board files only; index.html maps to /."""
-    assets = {
-        f"/{path.name}": (path, _CONTENT_TYPES[path.suffix])
-        for path in static.iterdir()
-        if path.is_file() and path.suffix in _CONTENT_TYPES and _ASSET_NAME.fullmatch(path.name)
-    }
+def _assets(static: Sequence[Path]) -> dict[str, tuple[Path, str]]:
+    """Top-level files of every board directory; index.html maps to /."""
+    assets: dict[str, tuple[Path, str]] = {}
+    for directory in static:
+        for path in directory.iterdir():
+            if path.is_file() and path.suffix in _CONTENT_TYPES and _ASSET_NAME.fullmatch(path.name):
+                if f"/{path.name}" in assets:
+                    raise ValueError(f"board file {path.name} is in more than one directory")
+                assets[f"/{path.name}"] = (path, _CONTENT_TYPES[path.suffix])
     if "/index.html" not in assets:
-        raise ValueError(f"{static} has no index.html")
+        raise ValueError("the board directories have no index.html")
     assets["/"] = assets["/index.html"]
     return assets
 
@@ -305,17 +309,17 @@ def make_server(
     setup: MatchSetup,
     agents: AgentFactory,
     *,
-    static: str | Path,
+    static: Sequence[str | Path],
     catalog_path: str | Path,
     archive: Archive,
     host: str,
     port: int,
 ) -> BoardServer:
-    """Bind IPv4 loopback; port 0 auto-selects. Build agents per seat."""
+    """Bind IPv4 loopback; port 0 auto-selects. Build agents per seat. Board files must be unique across static directories."""
     address = ipaddress.ip_address(host)
     if address.version != 4 or not address.is_loopback:
         raise ValueError("the board server binds only to an IPv4 loopback address")
-    assets = _assets(Path(static))
+    assets = _assets([Path(directory) for directory in static])
     versus = _Host(setup, agents, Path(catalog_path), archive)
     server = BoardServer((host, port), _handler(versus, assets, frozenset()))
     server.versus = versus

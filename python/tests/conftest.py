@@ -97,7 +97,7 @@ def _server(archive, static, max_game_plies: int):
     """Preserve the two-seat cap in rounds for larger tables."""
     games = {count: Rules(max_game_plies * count // 2) for count in (2, 3, 4)}
     server = make_server(
-        Setup((ACTOR, SILENT), games), ScriptedAgent, static=static,
+        Setup((ACTOR, SILENT), games), ScriptedAgent, static=[static],
         catalog_path=STANDARD_CATALOG, archive=Archive(archive, log_contract=MATCH_LOG_SCHEMA),
         host="127.0.0.1", port=0,
     )

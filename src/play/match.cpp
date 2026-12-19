@@ -2,6 +2,7 @@
 
 #include "splendor/play/render.hpp"
 #include "splendor/seed.hpp"
+#include "splendor/sha256.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -96,10 +97,12 @@ Utc utc(const std::uint64_t unix_ms) {
     return {iso, compact};
 }
 
+// Archives name files by game id, so seat identities enter through a digest: the id stays
+// 37 characters plus the seed whatever the seat count or identity length.
 std::string game_id_of(const MatchSettings& settings, const std::string& compact) {
-    std::string id = compact;
-    for (const Seat& seat : settings.seats) id += '-' + seat.identity;
-    return id + '-' + std::to_string(settings.seed);
+    Sha256 seats;
+    for (const Seat& seat : settings.seats) seats.update(seat.identity).update("\n");
+    return compact + '-' + Sha256::hex(seats.finish()).substr(0, 16) + '-' + std::to_string(settings.seed);
 }
 
 // Embed pre-rendered boards without parsing.

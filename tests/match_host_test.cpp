@@ -92,6 +92,21 @@ TEST(MatchHost, SettingsSeatAnyKindsAtEverySupportedCount) {
     EXPECT_THROW(settings({human(), agent("A")}, R"({"kind":"bank","seconds":60})"), std::invalid_argument);
 }
 
+// Archives name files by game id; four 64-hex digests joined would exceed 255 bytes.
+TEST(MatchHost, GameIdsStayShortFileNamesThatTellSeatingsApart) {
+    MatchHost digests = host();
+    digests.actors[0].identity = std::string(64, 'a');
+    digests.actors[1].identity = std::string(64, 'b');
+    const auto id = [&digests](Json::Array seats) {
+        return Match(catalog(), digests, settings(std::move(seats), kPractice, true, digests),
+                     1'700'000'000'000ULL).game_id();
+    };
+    const std::string table = id({agent("A"), agent("A"), agent("A"), agent("B")});
+    EXPECT_LE(table.size(), 64U);
+    EXPECT_NE(table, id({agent("B"), agent("A"), agent("A"), agent("A")}));
+    EXPECT_NE(table, id({agent("A"), agent("A"), agent("A"), human()}));
+}
+
 // Humans submit revision-bound keys; agents submit job-bound indexes.
 TEST(MatchHost, HumanAndAgentAlternateThroughJobsAndKeys) {
     Match match(catalog(), host(), settings({human(), agent("A")}), 1'700'000'000'000ULL);

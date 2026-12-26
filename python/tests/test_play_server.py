@@ -131,6 +131,14 @@ def test_agents_play_each_other_and_a_finished_game_analyzes_review(short_board_
     assert review["position"] == 0 and review["kind"] == "move"
     status, body = _post(url + "api/analyze", {"match_id": match, "history_index": 10_000})
     assert status == 409 and "no such position" in body["error"]
+    label = _get(url + "api/config")["actors"][0]["label"]
+    assert _post(url + "api/grade", {"match_id": match, "actor": label})[0] == 200
+    decisions = [step["action_key"] for step in state["log"] if not step["forced"]]
+    _until(lambda state: state["thinking"]["grading"]["done"] == len(decisions), url, f"?match={match}")
+    grades = _get(url + f"api/grades?match={match}&since=0")
+    assert grades["total"] == len(decisions)
+    assert [grade["played"] for grade in grades["grades"]] == decisions
+    assert _get(url + f"api/grades?match={match}&since=2")["grades"] == grades["grades"][2:]
 
 
 def test_agents_that_only_decide_play_without_reports(short_board_url) -> None:

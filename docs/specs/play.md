@@ -24,10 +24,15 @@ live with `Match`. [Agents](../../python/splendor_play/agents.py) warm before ti
 and receive read-only game and clock views.
 
 One current job may publish/select: a move for the actor, a ponder for the next eligible
-agent during human play (latest report logged with the move), or display-only review
-by the reviewed actor or first agent. Pause cancels jobs and drops selections.
+agent during human play (latest report logged with the move), display-only review
+by the reviewed actor or first agent, or a grade. Pause cancels jobs and drops selections.
 Humans submit revision-bound keys; agents submit job-bound indexes. Validate before
 moving and adjudicate expiry first. Composition and undo remain client-local.
+
+Grading judges every decision made so far, in order, while paused or finished. One offered actor
+is the analyst for all seats, seated or not; each job names the action key played and starts from
+that decision's actor. Never grade the pending decision. Resuming play suspends grading; grades
+already made stay valid, since decisions are append-only. Grades are recomputed, never logged.
 
 ## Clocks
 
@@ -43,8 +48,8 @@ before archiving.
 Render every board, snapshot and export for one seat (default first human, else 0).
 Only the acting human's perspective receives choices. Until finish, other seats see
 concealed reports only as `{kind, seat, concealed: true}`; think time is accepted.
-Disabled analysis is omitted from live state and exports; enabling it marks human
-games assisted. Archives retain full reports.
+Disabled analysis is omitted from live state and exports; enabling it, or grading before the
+finish, marks human games assisted. Archives retain full reports.
 
 ## Match
 
@@ -73,5 +78,5 @@ reading archives or starting its successor.
 ## Server
 
 [IPv4 loopback](../../python/splendor_play/server.py) serves only allowlisted board
-files and the JSON API (`seat` sets perspective). Reject foreign Host/Origin and
-non-JSON mutations.
+files, the JSON API (`seat` sets perspective) and the composer's own POST routes. Reject foreign
+Host/Origin and non-JSON mutations.

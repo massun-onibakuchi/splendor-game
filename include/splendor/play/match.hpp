@@ -67,12 +67,12 @@ struct MatchSettings {
 MatchSettings parse_settings(const Json& request, const MatchHost& host);
 
 enum class MatchStatus : std::uint8_t { Ready, Running, Paused, Finished };
-enum class JobKind : std::uint8_t { Move, Ponder, Review };
+enum class JobKind : std::uint8_t { Move, Ponder, Review, Grade };
 
 std::string_view kind_name(SeatKind kind);
 std::string_view job_name(JobKind kind);
 
-// Move, ponder or review. `concealed` marks a report based on private cards.
+// Move, ponder, review or grade. `concealed` marks a report based on private cards.
 struct Job {
     std::uint64_t id{};
     JobKind kind{};
@@ -81,6 +81,8 @@ struct Job {
     std::uint64_t revision{};
     std::optional<std::size_t> position;
     bool concealed{};
+    // The action key a grade judges.
+    std::string played{};
     bool operator==(const Job&) const = default;
 };
 
@@ -102,6 +104,11 @@ public:
     void play(std::string_view action_key, std::uint64_t revision, double now_ms);
     // Null stops review analysis.
     void analyze(std::optional<std::size_t> position);
+    // Grade every decision made so far, in order, with one offered actor that need not be seated.
+    // Paused or finished matches only; grading before the finish turns the match's analysis on.
+    // Resuming play suspends grading, and grading again continues it. Another actor starts over.
+    void grade(std::string_view actor);
+    void stop_grading();
 
     // Shared episode survives replacement of the review job.
     const std::optional<Job>& job() const noexcept { return job_; }
@@ -115,6 +122,8 @@ public:
 
     // Matching `since` returns only clock and thinking updates.
     std::string state(std::uint8_t perspective, std::optional<std::uint64_t> since, double now_ms);
+    // `{total, grades}`: the grades from `since` on, by decision, concealed like other reports.
+    std::string grades(std::uint8_t perspective, std::size_t since) const;
     std::string export_log(std::uint8_t perspective, double now_ms);
     std::string export_text(std::uint8_t perspective, double now_ms);
     // Unredacted archive log.
@@ -165,6 +174,9 @@ private:
     bool current_job(std::uint64_t id, double now_ms);
     void halt();
     void advance(double now_ms);
+    void grade_next();
+    // A fresh episode at a past position; live play is never rewound.
+    std::shared_ptr<TurnEpisode> replayed(std::size_t position) const;
     void launch(JobKind kind, std::uint8_t seat, double now_ms, std::optional<std::size_t> position = {});
     // Present the referee's newest decision with its reports.
     void decided(Json search, Json ponder);
@@ -202,7 +214,11 @@ private:
     Json live_;
     Json last_search_;
     Json review_;
-    std::shared_ptr<TurnEpisode> review_episode_;
+    // The past position under review or grading.
+    std::shared_ptr<TurnEpisode> replay_;
+    std::string analyst_;
+    Json grade_;
+    Json::Array grades_;
 };
 
 // Rejects foreign contracts. Ordinary: finished human/agent, unassisted and without eliminations.

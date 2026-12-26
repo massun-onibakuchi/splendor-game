@@ -10,7 +10,7 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 from urllib.parse import parse_qs, urlparse
 
 from splendor_game import Catalog
@@ -31,6 +31,10 @@ _CONTENT_TYPES = {
 _ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 # Restored logs include search reports.
 _MAX_BODY = 32 * 1024 * 1024
+
+# A composer's POST handler: a JSON value, or an iterator of bytes to stream. ValueError refuses.
+Route = Callable[[Mapping[str, Any]], Any]
+
 
 def _open_asset(path: str, flags: int) -> int:
     # Recheck at open; allowlisted paths can change.
@@ -101,6 +105,8 @@ class _Host:
                     match.play(body["key"], body["revision"])
                 elif path == "/api/analyze":
                     match.analyze(body["history_index"])
+                elif path == "/api/grade":
+                    match.grade(body["actor"])
                 else:
                     return False
             return True
@@ -164,7 +170,8 @@ def _seat(query: Mapping[str, list[str]], match: Match) -> int:
 
 
 def _handler(
-    versus: _Host, assets: Mapping[str, tuple[Path, str]], allowed_hosts: frozenset[str]
+    versus: _Host, assets: Mapping[str, tuple[Path, str]], allowed_hosts: frozenset[str],
+    routes: Mapping[str, Route],
 ) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "splendor-play"
@@ -218,6 +225,8 @@ def _handler(
                 self._send(HTTPStatus.OK, versus.config, "application/json")
             elif url.path == "/api/state":
                 self._state(parse_qs(url.query))
+            elif url.path == "/api/grades":
+                self._grades(parse_qs(url.query))
             elif url.path in {"/api/export.json", "/api/export.txt"}:
                 self._export(url.path.endswith(".json"), parse_qs(url.query))
             elif url.path == "/api/archive":
@@ -245,6 +254,39 @@ def _handler(
                 HTTPStatus.OK, b'{"match_id":' + str(match_id).encode() + b"," + body[1:],
                 "application/json",
             )
+
+        def _grades(self, query: Mapping[str, list[str]]) -> None:
+            try:
+                match_id, match = versus.current()
+                if (query.get("match") or [None])[0] != str(match_id):
+                    raise ValueError("this match has been replaced")
+                body = match.grades(_seat(query, match), int((query.get("since") or ["0"])[0]))
+            except (OverflowError, ValueError) as error:
+                self._error(HTTPStatus.CONFLICT, str(error))
+                return
+            self._send(HTTPStatus.OK, body, "application/json")
+
+        def _route(self, route: Route, body: Mapping[str, Any]) -> None:
+            reply = route(body)
+            if not isinstance(reply, Iterator):
+                self._json(reply)
+                return
+            # The connection's close delimits a stream.
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                for chunk in reply:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # The reader left.
+            finally:
+                self.close_connection = True
+                close = getattr(reply, "close", None)
+                if close is not None:
+                    close()
 
         def _export(self, as_json: bool, query: Mapping[str, list[str]]) -> None:
             try:
@@ -284,7 +326,11 @@ def _handler(
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError("the body must be a JSON object")
-                if not versus.command(urlparse(self.path).path, body):
+                path = urlparse(self.path).path
+                if path in routes:
+                    self._route(routes[path], body)
+                    return
+                if not versus.command(path, body):
                     self._error(HTTPStatus.NOT_FOUND, "not found")
                     return
             except (KeyError, OverflowError, TypeError, ValueError) as error:
@@ -314,19 +360,24 @@ def make_server(
     archive: Archive,
     host: str,
     port: int,
+    routes: Mapping[str, Route] | None = None,
 ) -> BoardServer:
-    """Bind IPv4 loopback; port 0 auto-selects. Build agents per seat. Board files must be unique across static directories."""
+    """
+    Bind IPv4 loopback; port 0 auto-selects. Build agents per seat. Board files must be unique across
+    static directories. `routes` adds a composer's own POST paths behind the same request checks.
+    """
     address = ipaddress.ip_address(host)
     if address.version != 4 or not address.is_loopback:
         raise ValueError("the board server binds only to an IPv4 loopback address")
     assets = _assets([Path(directory) for directory in static])
     versus = _Host(setup, agents, Path(catalog_path), archive)
-    server = BoardServer((host, port), _handler(versus, assets, frozenset()))
+    routes = routes or {}
+    server = BoardServer((host, port), _handler(versus, assets, frozenset(), routes))
     server.versus = versus
     bound = server.server_address[1]
     names = {host, "localhost"} if host == "127.0.0.1" else {host}
     server.RequestHandlerClass = _handler(
-        versus, assets, frozenset(f"{name}:{bound}" for name in names)
+        versus, assets, frozenset(f"{name}:{bound}" for name in names), routes
     )
     return server
 

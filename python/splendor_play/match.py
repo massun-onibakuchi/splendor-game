@@ -54,11 +54,17 @@ class Match:
         self._archive = archive
         offered = {actor.identity: actor for actor in setup.actors}
         seats = native.seats()
+        self._setup = setup
+        self._factory = agents
+        self._seat_count = len(seats)
         self._agents: dict[int, Agent] = {
             seat: agents(offered[identity], seat, len(seats))
             for seat, (kind, identity) in enumerate(seats)
             if kind == "agent"
         }
+        # One analyst per seat, since a grade reads that seat's view.
+        self._analyst: str | None = None
+        self._analysts: dict[int, Agent] = {}
         # Warm agents before clocks start.
         episode = native.episode()
         if not episode.is_terminal():
@@ -137,12 +143,30 @@ class Match:
         with self._transition():
             self._native.analyze(position)
 
+    def grade(self, actor: str | None) -> None:
+        """Grade every past decision with an offered actor; None stops."""
+        if actor is not None and actor != self._analyst:
+            found = next((entry for entry in self._setup.actors if entry.label == actor), None)
+            if found is None or self._seat_count not in found.player_counts:
+                raise ValueError(f"no analyst {actor} for {self._seat_count} players")
+            # Opening a model is slow: keep it outside the lock that state reads take.
+            analysts = {seat: self._factory(found, seat, self._seat_count) for seat in range(self._seat_count)}
+            with self._lock:
+                self._analyst, self._analysts = actor, analysts
+        with self._transition():
+            self._native.grade(actor)
+
     # Views
 
     def state(self, perspective: int, since: int | None) -> bytes:
         """Seat JSON; adjudicates expired turns."""
         with self._transition():
             return self._native.state(perspective, since, _now())
+
+    def grades(self, perspective: int, since: int) -> bytes:
+        """Seat-projected grades from `since` on."""
+        with self._lock:
+            return self._native.grades(perspective, since)
 
     def export(self, perspective: int) -> str:
         """Seat-projected log with analysis redacted as required."""
@@ -169,10 +193,11 @@ class Match:
             self._native.take_unsaved()
 
     def _launch(self, due: Any) -> None:
-        job = Job(due.id, due.kind, due.seat, due.root_actor, due.position)
+        job = Job(due.id, due.kind, due.seat, due.root_actor, due.position, due.played or None)
+        agents = self._analysts if due.kind == "grade" else self._agents
         # Draining a predecessor charges the new move.
         try:
-            thought = self._agents[due.seat].start(
+            thought = agents[due.seat].start(
                 job, self._native.job_episode(), self._native.clock(), _now())
             thread = threading.Thread(target=self._run, args=(job, thought, self._last_thread), daemon=True)
             thread.start()

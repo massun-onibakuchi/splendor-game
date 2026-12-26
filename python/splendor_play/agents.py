@@ -37,15 +37,19 @@ class MatchSetup(Protocol):
 
 
 class Job:
-    """root_actor may differ from the search seat. on_end runs when the job ends."""
+    """
+    root_actor may differ from the search seat. `played` is the action key a grade judges.
+    on_end runs when the job ends.
+    """
 
     def __init__(self, id: int, kind: str, seat: int, root_actor: int,
-                 position: int | None = None) -> None:
+                 position: int | None = None, played: str | None = None) -> None:
         self.id = id
         self.kind = kind
         self.seat = seat
         self.root_actor = root_actor
         self.position = position
+        self.played = played
         self._ended = threading.Event()
         self._lock = threading.Lock()
         self._on_end: list[Callable[[], None]] = []

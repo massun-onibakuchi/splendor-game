@@ -420,4 +420,54 @@ TEST(MatchHost, ArchiveCountsOrdinaryAgentResultsAgainstHumans) {
     EXPECT_EQ(table_records.as_array("records")[0].at("draws").as_uint("draws"), 0U);
 }
 
+// Two humans have no agent of their own; the analyst still grades each decision from its actor's seat.
+TEST(MatchHost, AnUnseatedAnalystGradesPastDecisionsAcrossPauses) {
+    Match match(catalog(), host(), settings({human(), human()}, kPractice, false), 1'700'000'000'000ULL);
+    match.start(0);
+    double now = 1;
+    std::vector<std::string> keys;
+    const auto play_first = [&](const bool blind) {
+        const auto& choices = match.episode().legal_choices();
+        const auto chosen = blind ? std::find_if(choices.begin(), choices.end(), is_blind_reservation)
+                                  : choices.begin();
+        ASSERT_NE(chosen, choices.end());
+        keys.push_back(choice_key(*chosen));
+        match.play(keys.back(), match.episode().decided(), now++);
+    };
+    play_first(true);
+    play_first(false);
+    play_first(false);
+    EXPECT_THROW(match.grade("A"), std::invalid_argument);  // Still running.
+    match.pause(now);
+    EXPECT_THROW(match.grade("unoffered"), std::invalid_argument);
+    match.grade("A");
+    const auto grade_one = [&] {
+        const Job job = *match.job();
+        EXPECT_EQ(job.kind, JobKind::Grade);
+        EXPECT_EQ(job.played, keys[*job.position]);
+        EXPECT_EQ(match.job_episode()->decided(), *job.position);
+        EXPECT_EQ(match.job_episode()->current_player(), job.seat);
+        match.publish(job.id, R"({"secret":true})", 1);
+        match.finish(job.id, now);
+    };
+    grade_one();
+    match.resume(now);
+    EXPECT_FALSE(match.job());
+    play_first(false);
+    match.pause(now);
+    match.grade("A");
+    EXPECT_EQ(*match.job()->position, 1U);
+    while (match.job()) grade_one();
+
+    // Seat 0 decided its second turn holding a face-down card, so seat 1 learns only that.
+    const Json own = Json::parse(match.grades(0, 0));
+    const Json other = Json::parse(match.grades(1, 0));
+    ASSERT_EQ(own.at("grades").as_array("grades").size(), 4U);
+    EXPECT_TRUE(own.at("grades").as_array("grades")[2].find("secret"));
+    EXPECT_FALSE(other.at("grades").as_array("grades")[2].find("secret"));
+    EXPECT_TRUE(other.at("grades").as_array("grades")[1].find("secret"));
+    // The player saw analysis before the finish.
+    EXPECT_TRUE(Json::parse(match.archive_log(now)).at("show_analysis").as_bool("show_analysis"));
+}
+
 }  // namespace

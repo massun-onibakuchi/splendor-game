@@ -18,6 +18,7 @@ std::string_view job_name(const JobKind kind) {
         case JobKind::Move: return "move";
         case JobKind::Ponder: return "ponder";
         case JobKind::Review: return "review";
+        case JobKind::Grade: return "grade";
     }
     return {};
 }
@@ -335,6 +336,7 @@ void Match::pause(const double now_ms) {
 
 void Match::resume(const double now_ms) {
     if (status_ != MatchStatus::Paused) reject("only a paused match can resume");
+    halt();
     status_ = MatchStatus::Running;
     error_.clear();
     referee_->run(now_ms);
@@ -376,20 +378,12 @@ void Match::analyze(const std::optional<std::size_t> position) {
     review_ = Json();
     review_work_ = 0;
     ++version_;  // Display only.
-    review_episode_.reset();
+    replay_.reset();
     if (!position) return;
-    // Review replays a fresh episode instead of rewinding live play.
-    review_episode_ = std::make_shared<TurnEpisode>(
-        catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies,
-        episode().setup_seed(), episode().episode_seed());
-    for (const Json& step : steps_) {
-        if (!step.at("forced").as_bool("forced") && step.at("history_index").as_uint("history_index") <= *position) {
-            review_episode_->select(std::string_view(step.at("action_key").as_string("action_key")));
-        }
-    }
-    if (!review_episode_->is_terminal()) {
+    replay_ = replayed(*position);
+    if (!replay_->is_terminal()) {
         // Prefer the reviewed actor, then the first agent.
-        const std::uint8_t actor = review_episode_->current_player();
+        const std::uint8_t actor = replay_->current_player();
         std::optional<std::uint8_t> seat;
         if (settings_.seats[actor].kind == SeatKind::Agent) seat = actor;
         for (std::uint8_t other = 0; !seat && other < settings_.seats.size(); ++other) {
@@ -399,11 +393,57 @@ void Match::analyze(const std::optional<std::size_t> position) {
     }
 }
 
+void Match::grade(const std::string_view actor) {
+    if (status_ != MatchStatus::Paused && status_ != MatchStatus::Finished) {
+        reject("pause the match to grade its decisions");
+    }
+    const auto offered = std::find_if(host_.actors.begin(), host_.actors.end(),
+        [actor](const Actor& entry) { return entry.name == actor; });
+    if (offered == host_.actors.end()) reject("unknown actor: " + std::string(actor));
+    const auto& counts = offered->player_counts;
+    if (std::find(counts.begin(), counts.end(), settings_.seats.size()) == counts.end()) {
+        reject(offered->name + " does not play " + std::to_string(settings_.seats.size()) + "-player games");
+    }
+    halt();
+    error_.clear();
+    review_ = Json();
+    if (analyst_ != offered->name) {
+        analyst_ = offered->name;
+        grades_.clear();
+    }
+    if (status_ == MatchStatus::Paused) settings_.show_analysis = true;
+    touch();
+    grade_next();
+}
+
+void Match::stop_grading() {
+    if (job_ && job_->kind == JobKind::Grade) halt();
+}
+
+void Match::grade_next() {
+    grade_ = Json();
+    const std::size_t position = grades_.size();
+    if (position == episode().decided()) return;
+    replay_ = replayed(position);
+    launch(JobKind::Grade, replay_->current_player(), 0, position);
+    job_->played = choice_key(episode().decided_choice(position));
+}
+
+std::shared_ptr<TurnEpisode> Match::replayed(const std::size_t position) const {
+    auto episode = std::make_shared<TurnEpisode>(
+        catalog_, static_cast<std::uint8_t>(settings_.seats.size()), game().max_game_plies,
+        this->episode().setup_seed(), this->episode().episode_seed());
+    for (std::size_t decision = 0; decision < position; ++decision) {
+        episode->select(choice_key(this->episode().decided_choice(decision)));
+    }
+    return episode;
+}
+
 // Jobs
 
 std::shared_ptr<const TurnEpisode> Match::job_episode() const {
     if (!job_) throw std::logic_error("no job is due");
-    if (job_->kind == JobKind::Review) return review_episode_;
+    if (job_->kind == JobKind::Review || job_->kind == JobKind::Grade) return replay_;
     // Share the referee's ownership so the episode outlives a replaced match.
     return std::shared_ptr<const TurnEpisode>(referee_, &referee_->episode());
 }
@@ -428,13 +468,25 @@ void Match::publish(const std::uint64_t job, const std::string_view report, cons
             value.set("simulations", Json(move_work_[job_->seat]));
             live_ = std::move(value);
             break;
+        case JobKind::Grade:
+            value.set("position", Json(static_cast<std::uint64_t>(*job_->position)));
+            value.set("played", Json(job_->played));
+            grade_ = std::move(value);
+            break;
     }
 }
 
 void Match::finish(const std::uint64_t job, const double now_ms) {
     if (!current_job(job, now_ms)) return;
     if (job_->kind == JobKind::Move) throw std::logic_error("a move job ends with its selection");
+    const bool graded = job_->kind == JobKind::Grade;
+    if (graded && grade_.is_null()) throw std::logic_error("a grade job ends with its report");
     halt();
+    if (graded) {
+        grades_.push_back(std::move(grade_));
+        grade_next();
+        return;
+    }
     ++version_;
 }
 
@@ -544,10 +596,11 @@ bool Match::concealed_actor(const State& state, const std::uint8_t seat) const {
 
 void Match::launch(
     const JobKind kind, const std::uint8_t seat, const double now_ms, const std::optional<std::size_t> position) {
-    const TurnEpisode& episode = kind == JobKind::Review ? *review_episode_ : this->episode();
+    const bool past = kind == JobKind::Review || kind == JobKind::Grade;
+    const TurnEpisode& episode = past ? *replay_ : this->episode();
     const std::uint8_t actor = episode.current_player();
     job_ = Job{next_job_++, kind, seat, actor, revision(), position,
-               concealed_actor(episode.world().state, actor)};
+               concealed_actor(episode.world().state, actor), {}};
     // Draining the prior job charges the new move's clock.
     if (kind == JobKind::Move) thinking_since_ = now_ms;
 }
@@ -689,6 +742,12 @@ Json Match::thinking_value(const std::uint8_t perspective, const double now_ms) 
                                        : Json()},
         {"live", visible_report(live_, perspective)},
         {"review", visible_report(review_, perspective)},
+        {"grading", analyst_.empty() ? Json() : Json(Json::Object{
+            {"actor", Json(analyst_)},
+            {"done", Json(static_cast<std::uint64_t>(grades_.size()))},
+            {"total", Json(static_cast<std::uint64_t>(episode().decided()))},
+            {"running", Json(job_ && job_->kind == JobKind::Grade)},
+        })},
     });
 }
 
@@ -714,6 +773,18 @@ const std::string& Match::snapshot_json(const std::uint8_t perspective, const st
         rendered.push_back(out + '}');
     }
     return rendered[position];
+}
+
+std::string Match::grades(const std::uint8_t perspective, const std::size_t since) const {
+    if (perspective >= settings_.seats.size()) reject("no such seat");
+    Json::Array shown;
+    for (std::size_t index = since; index < grades_.size(); ++index) {
+        shown.push_back(visible_report(grades_[index], perspective));
+    }
+    return Json(Json::Object{
+        {"total", Json(static_cast<std::uint64_t>(episode().decided()))},
+        {"grades", Json(std::move(shown))},
+    }).dump();
 }
 
 std::string Match::state(

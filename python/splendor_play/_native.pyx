@@ -29,7 +29,7 @@ cdef extern from *:
         return Match::restore(catalog, splendor::play::parse_host(Json::parse(host)), Json::parse(log)).release();
     }
     static std::string log_schema() { return std::string(splendor::play::kMatchLogSchema); }
-    // position is -1 outside review.
+    // position is -1 outside review and grading.
     struct Job {
         bool due{};
         std::uint64_t id{};
@@ -39,13 +39,14 @@ cdef extern from *:
         std::uint64_t revision{};
         std::int64_t position{-1};
         bool concealed{};
+        std::string played;
     };
     static Job job(const Match& match) {
         Job out;
         if (const auto& job = match.job()) {
             out = {true, job->id, std::string(job_name(job->kind)), job->seat, job->root_actor,
                    job->revision, job->position ? static_cast<std::int64_t>(*job->position) : -1,
-                   job->concealed};
+                   job->concealed, job->played};
         }
         return out;
     }
@@ -59,6 +60,7 @@ cdef extern from *:
     static void analyze(Match& match, std::int64_t position) {
         match.analyze(position < 0 ? std::nullopt : std::optional<std::size_t>(position));
     }
+    static void grade(Match& match, const std::string& actor) { match.grade(actor); }
     static std::string state(Match& match, std::uint8_t perspective, std::int64_t since, double now_ms) {
         return match.state(perspective, since < 0 ? std::nullopt : std::optional<std::uint64_t>(since), now_ms);
     }
@@ -109,6 +111,8 @@ cdef extern from *:
         void publish(uint64_t, const string&, uint64_t) except +
         void finish(uint64_t, double) except +
         void fail(uint64_t, const string&, double) except +
+        void stop_grading()
+        string grades(uint8_t, size_t) except +
         string export_log(uint8_t, double) except +
         string export_text(uint8_t, double) except +
         string archive_log(double) except +
@@ -129,6 +133,7 @@ cdef extern from *:
         uint64_t revision
         int64_t position
         cppbool concealed
+        string played
     cppclass ShimSeat "play_shim::Seat":
         string kind
         string identity
@@ -139,6 +144,7 @@ cdef extern from *:
     void shim_play "play_shim::play"(NativeMatch&, const string&, uint64_t, double) except +
     void shim_play_agent "play_shim::play_agent"(NativeMatch&, uint64_t, size_t, const optional[string]&, double) except +
     void shim_analyze "play_shim::analyze"(NativeMatch&, int64_t) except +
+    void shim_grade "play_shim::grade"(NativeMatch&, const string&) except +
     string shim_state "play_shim::state"(NativeMatch&, uint8_t, int64_t, double) except +
     vector[ShimSeat] shim_seats "play_shim::seats"(const NativeMatch&) except +
     string shim_catalog_view "play_shim::catalog_view"(const NativeCatalog&) except +
@@ -189,6 +195,7 @@ cdef class NativeJob:
     cdef readonly uint64_t revision
     cdef readonly object position
     cdef readonly bint concealed
+    cdef readonly str played
 
 
 cdef class HostMatch:
@@ -245,6 +252,7 @@ cdef class HostMatch:
         job.revision = native.revision
         job.position = None if native.position < 0 else native.position
         job.concealed = native.concealed
+        job.played = native.played.decode("ascii")
         return job
 
     def job_episode(self):
@@ -275,6 +283,16 @@ cdef class HostMatch:
             raise ValueError("no such position")
         else:
             shim_analyze(self._match[0], position)
+
+    def grade(self, actor):
+        """Grade past decisions with this offered actor; None stops."""
+        if actor is None:
+            self._match.stop_grading()
+        else:
+            shim_grade(self._match[0], (<str?>actor).encode("utf-8"))
+
+    def grades(self, uint8_t perspective, size_t since):
+        return self._match.grades(perspective, since)
 
     def publish(self, uint64_t job, str report, uint64_t simulations):
         self._match.publish(job, report.encode("utf-8"), simulations)
